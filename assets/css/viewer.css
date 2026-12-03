@@ -135,7 +135,9 @@ body.vw {
     -webkit-tap-highlight-color: transparent;
 }
 
-.vw button, .vw input, .vw select { font: inherit; color: inherit; }
+/* Zero-specificity reset: must not override component colours such as the
+   flipbook's white close button (its icon turned white-on-white). */
+:where(.vw) :where(button, input, select) { font: inherit; color: inherit; }
 .vw button { cursor: pointer; }
 .vw svg { flex-shrink: 0; display: block; }
 

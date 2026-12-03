@@ -170,10 +170,12 @@
             S.doc = shared;
         } else {
             const task = pdfjsLib.getDocument({ url: CFG.pdfUrl, withCredentials: true });
+            let opened = false;   // ignore progress that streams in after open
             task.onProgress = (d) => {
-                if (d.total) bar.style.width = Math.min(95, Math.round(d.loaded / d.total * 100)) + '%';
+                if (!opened && d.total) bar.style.width = Math.min(95, Math.round(d.loaded / d.total * 100)) + '%';
             };
             S.doc = await task.promise;
+            opened = true;
         }
         S.total = S.doc.numPages;
         const p1 = await S.doc.getPage(1);

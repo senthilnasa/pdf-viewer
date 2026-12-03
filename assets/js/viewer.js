@@ -83,14 +83,18 @@ async function loadPDF() {
             withCredentials: true,
         });
 
+        // PDF.js keeps streaming the rest of the file (range requests) after
+        // the document opens; late progress events must not re-show the loader.
+        let opened = false;
         loadingTask.onProgress = (data) => {
-            if (data.total) {
+            if (!opened && data.total) {
                 const pct = Math.min(99, Math.round((data.loaded / data.total) * 100));
                 setLoading(true, `Loading document… ${pct}%`, pct);
             }
         };
 
         pdfDoc = await loadingTask.promise;
+        opened = true;
         totalPages = pdfDoc.numPages;
         try {
             const p1 = await pdfDoc.getPage(1);

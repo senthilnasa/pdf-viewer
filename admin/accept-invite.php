@@ -5,6 +5,7 @@ require ROOT . '/includes/Auth.php';
 require ROOT . '/includes/PDF.php';
 require ROOT . '/includes/Analytics.php';
 require ROOT . '/includes/helpers.php';
+require_once ROOT . '/admin/partials/ui.php';
 
 $config   = bootstrap();
 $siteName = getSetting('site_name', $config['site_name']);
@@ -34,8 +35,10 @@ if (isPost() && $user) {
 
     if (mb_strlen($name) > 120) {
         $error = 'Name must be 120 characters or fewer.';
-    } elseif (strlen($password) < 8) {
+    } elseif (strlen((string)$password) < 8) {
         $error = 'Password must be at least 8 characters.';
+    } elseif (strlen((string)$password) > 72) {
+        $error = 'Password must be 72 characters or fewer.';
     } elseif ($password !== $confirm) {
         $error = 'Passwords do not match.';
     } else {
@@ -56,45 +59,49 @@ if (isPost() && $user) {
     <meta charset="UTF-8">
     <?php require ROOT . '/admin/partials/head-meta.php'; ?>
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Accept Invitation — <?= e($siteName) ?></title>
+    <title>Accept invitation — <?= e($siteName) ?></title>
     <link rel="stylesheet" href="../<?= asset('assets/css/admin.css') ?>">
-    <style>
-        body { display:flex;align-items:center;justify-content:center;min-height:100vh;background:var(--bg-secondary); }
-        .card { max-width:420px;width:100%; }
-        .login-header { background:linear-gradient(135deg,var(--primary),var(--primary-dark));padding:2rem;color:#fff;text-align:center;border-radius:12px 12px 0 0; }
-        .login-body { padding:2rem; }
-    </style>
+    <script src="../<?= asset('assets/js/admin-validate.js') ?>" defer></script>
 </head>
-<body>
-<div class="card">
-    <div class="login-header"><h1>Accept Invitation</h1><p style="opacity:.85;font-size:.9rem"><?= e($siteName) ?></p></div>
-    <div class="login-body">
-        <?php if ($error): ?><div class="alert alert-error"><?= e($error) ?></div>
-        <?php elseif ($success): ?><div class="alert alert-success"><?= e($success) ?> <a href="login.php">Login now</a></div>
+<body class="auth-page">
+<main class="auth-card">
+    <div class="auth-header">
+        <div class="auth-logo"><?= icon('users', 22) ?></div>
+        <h1>Join <?= e($siteName) ?></h1>
+        <p><?= $user ? 'Set a password to activate your account.' : 'This invitation cannot be used.' ?></p>
+    </div>
+    <div class="auth-body">
+        <?= alertBox('error', $error) ?>
+        <?php if (!$user): ?>
+        <p class="auth-footer"><a href="login.php">&larr; Back to sign in</a></p>
+        <?php elseif ($success): ?><?= alertBox('success', $success, ' <a href="login.php">Sign in now</a>') ?>
         <?php else: ?>
-        <p style="margin-bottom:1.25rem">You've been invited as <strong><?= e($user['role']) ?></strong>. Set your password to activate your account.</p>
+        <p style="margin-bottom:1.25rem;color:var(--text-secondary);font-size:.875rem">You have been invited as <span class="badge badge-primary"><?= e($user['role']) ?></span></p>
         <form method="POST">
             <?= csrfField() ?>
             <div class="form-group">
-                <label class="form-label">Your Name</label>
-                <input type="text" name="name" class="form-control" value="<?= e($user['name']) ?>">
+                <label class="form-label" for="aiEmail">Email</label>
+                <input type="email" id="aiEmail" class="form-control" value="<?= e($user['email']) ?>" disabled autocomplete="username">
             </div>
             <div class="form-group">
-                <label class="form-label">Email</label>
-                <input type="email" class="form-control" value="<?= e($user['email']) ?>" disabled>
+                <label class="form-label" for="aiName">Your name</label>
+                <input type="text" name="name" id="aiName" class="form-control" value="<?= e(post('name', '') ?: $user['name']) ?>" maxlength="120" data-counter autocomplete="name">
             </div>
             <div class="form-group">
-                <label class="form-label">Password</label>
-                <input type="password" name="password" class="form-control" minlength="8" required>
+                <label class="form-label" for="aiPass">Password</label>
+                <div class="input-reveal">
+                    <input type="password" name="password" id="aiPass" class="form-control" minlength="8" maxlength="72" required autocomplete="new-password" data-strength>
+                    <button type="button" class="reveal-btn" aria-label="Show password" aria-pressed="false"><?= icon('eye', 16) ?></button>
+                </div>
             </div>
             <div class="form-group">
-                <label class="form-label">Confirm Password</label>
-                <input type="password" name="confirm" class="form-control" minlength="8" required>
+                <label class="form-label" for="aiConfirm">Confirm password</label>
+                <input type="password" name="confirm" id="aiConfirm" class="form-control" required autocomplete="new-password" data-match="#aiPass">
             </div>
-            <button type="submit" class="btn btn-primary" style="width:100%">Activate Account</button>
+            <button type="submit" class="btn btn-primary" data-busy-text="Activating…">Activate account</button>
         </form>
         <?php endif; ?>
     </div>
-</div>
+</main>
 </body>
 </html>

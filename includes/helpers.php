@@ -37,8 +37,10 @@ function bootstrap(): array
     }
 
     $appConfig = ROOT . '/config/app.php';
-    $base      = rtrim(dirname($_SERVER['SCRIPT_NAME'] ?? ''), '/');
-    $installer = $base . '/install.php';
+    // install.php lives in the app root. dirname(SCRIPT_NAME) is the folder
+    // of the *current* script, so /admin/... and /api/... redirected to the
+    // non-existent /admin/install.php (404) on an uninstalled app.
+    $installer = appBasePath() . '/install.php';
 
     if (!file_exists($appConfig) || !file_exists(ROOT . '/config/database.php')) {
         header('Location: ' . $installer);
@@ -72,6 +74,33 @@ function bootstrap(): array
     }
 
     return $config;
+}
+
+/**
+ * URL path of the application root ('' when installed at the web root,
+ * '/pdf-viewer' in a subdirectory), derived from the running script without
+ * needing config/app.php (which may not exist yet).
+ */
+function appBasePath(): string
+{
+    $scriptName = str_replace('\\', '/', (string)($_SERVER['SCRIPT_NAME'] ?? ''));
+    $scriptFile = realpath((string)($_SERVER['SCRIPT_FILENAME'] ?? ''));
+    $root       = realpath(ROOT);
+
+    if ($scriptFile && $root) {
+        $scriptFile = str_replace('\\', '/', $scriptFile);
+        $root       = rtrim(str_replace('\\', '/', $root), '/');
+        if (str_starts_with($scriptFile, $root . '/')) {
+            $rel = substr($scriptFile, strlen($root)); // e.g. "/admin/index.php"
+            if ($rel !== '' && str_ends_with($scriptName, $rel)) {
+                return rtrim(substr($scriptName, 0, -strlen($rel)), '/');
+            }
+        }
+    }
+
+    // Fallback: strip the app's own sub-folders from the script's directory
+    $dir = rtrim(str_replace('\\', '/', dirname($scriptName)), '/');
+    return (string)preg_replace('#/(admin|api|viewer|errors)(/partials)?$#', '', $dir);
 }
 
 // -------------------------------------------------------------------------

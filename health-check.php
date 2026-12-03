@@ -35,6 +35,28 @@ if ($EXPECTED_TOKEN === '' || !hash_equals($EXPECTED_TOKEN, (string)$provided)) 
 define('ROOT', __DIR__);
 
 // ---------------------------------------------------------------------------
+// Upload probe endpoint (POST ?token=…&probe=1) — used by the "Test upload
+// sizes" button below. It receives a multipart body exactly like one piece of
+// a chunked PDF upload and reports what PHP actually got. If the web server,
+// a proxy/CDN or a firewall rejects the request first, PHP never runs and the
+// browser sees their (non-JSON) error page instead — which is the point.
+// ---------------------------------------------------------------------------
+if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && isset($_GET['probe'])) {
+    header('Content-Type: application/json; charset=utf-8');
+    header('Cache-Control: no-store');
+    $f = $_FILES['blob'] ?? null;
+    echo json_encode([
+        'php'            => true,
+        'ok'             => $f !== null && ($f['error'] ?? 1) === UPLOAD_ERR_OK,
+        'bytes'          => (int)($f['size'] ?? 0),
+        'upload_error'   => $f['error'] ?? null,
+        'content_length' => (int)($_SERVER['CONTENT_LENGTH'] ?? 0),
+        'body_discarded' => empty($_POST) && empty($_FILES),   // > post_max_size
+    ]);
+    exit;
+}
+
+// ---------------------------------------------------------------------------
 // Expected schema — keep in sync with database.sql
 // ---------------------------------------------------------------------------
 $REQUIRED_TABLES = [
@@ -118,6 +140,76 @@ foreach (['uploads', 'config'] as $dir) {
         "chmod 775 {$path} and make sure the web server user owns it."
     );
 }
+
+// ---------------------------------------------------------------------------
+// 3b. Uploads — PDFs are sent in pieces (≤ 2 MB, 1 MB first), so what matters
+//     is that ONE piece fits through every layer: PHP, web server, proxy/CDN.
+// ---------------------------------------------------------------------------
+$toBytes = static function (string $v): int {
+    $v = trim($v);
+    if ($v === '' || $v === '-1') return 0;
+    $n = (float)$v;
+    return (int)match (strtolower(substr($v, -1))) { 'g' => $n * 1073741824, 'm' => $n * 1048576, 'k' => $n * 1024, default => $n };
+};
+$mb = static fn(int $b): string => $b > 0 ? number_format($b / 1048576, 1) . ' MB' : 'unlimited';
+$uploadMax = $toBytes((string)ini_get('upload_max_filesize'));
+$postMax   = $toBytes((string)ini_get('post_max_size'));
+$sapi      = PHP_SAPI;
+$isFpm     = str_contains($sapi, 'fpm') || str_contains($sapi, 'cgi');
+
+$results['Uploads'][] = check(
+    'PHP file_uploads',
+    (bool)ini_get('file_uploads'),
+    ini_get('file_uploads') ? 'On' : 'Off',
+    'Enable file_uploads in php.ini.'
+);
+$results['Uploads'][] = check(
+    'upload_max_filesize',
+    $uploadMax === 0 || $uploadMax >= 1048576,
+    ini_get('upload_max_filesize') . ' (' . $mb($uploadMax) . ')',
+    'Must be at least 1M (2M or more recommended).'
+);
+$results['Uploads'][] = check(
+    'post_max_size',
+    $postMax === 0 || $postMax >= 1048576 + 65536,
+    ini_get('post_max_size') . ' (' . $mb($postMax) . ')',
+    'Must be a little larger than one upload piece — set 8M or more.'
+);
+$results['Uploads'][] = check(
+    'PHP handler',
+    true,
+    $sapi . ($isFpm
+        ? ' — php_value lines in .htaccess are IGNORED here; limits come from php.ini / .user.ini / the hosting panel'
+        : ' — .htaccess php_value lines apply')
+);
+$results['Uploads'][] = check(
+    'Server software',
+    true,
+    ($_SERVER['SERVER_SOFTWARE'] ?? 'unknown')
+    . (isset($_SERVER['HTTP_CF_RAY']) ? ' · behind Cloudflare' : '')
+    . (isset($_SERVER['HTTP_X_FORWARDED_FOR']) ? ' · behind a proxy (X-Forwarded-For present)' : '')
+);
+$chunkDir = ROOT . '/uploads/.chunks';
+$results['Uploads'][] = check(
+    'uploads/.chunks/ writable',
+    is_dir($chunkDir) ? is_writable($chunkDir) : is_writable(ROOT . '/uploads'),
+    is_dir($chunkDir) ? (is_writable($chunkDir) ? 'writable' : 'NOT writable') : 'will be created on first upload',
+    'chmod 775 uploads/ (and uploads/.chunks/) for the web server user.'
+);
+$tmp = ini_get('upload_tmp_dir') ?: sys_get_temp_dir();
+$results['Uploads'][] = check(
+    'PHP temp dir writable',
+    @is_writable($tmp),
+    $tmp,
+    'PHP needs a writable upload_tmp_dir to receive uploads.'
+);
+$free = @disk_free_space(ROOT . '/uploads');
+$results['Uploads'][] = check(
+    'Free disk space',
+    $free === false || $free > 200 * 1048576,
+    $free === false ? 'unknown' : $mb((int)$free),
+    'Less than 200 MB free — large uploads will fail when the disk fills up.'
+);
 
 // ---------------------------------------------------------------------------
 // 4. Database connection + schema
@@ -248,6 +340,8 @@ foreach ($results as $checks) {
     .fix{display:block;margin-top:.3rem;color:#fbbf24;font-family:inherit;font-size:.8rem}
     pre{background:#020617;border:1px solid rgba(255,255,255,.08);border-radius:10px;padding:1rem;overflow-x:auto;font-size:.75rem;color:#cbd5e1;white-space:pre-wrap;word-break:break-word}
     code{background:rgba(255,255,255,.08);padding:.12rem .4rem;border-radius:4px;font-size:.85em}
+    #probeBtn{background:#4f46e5;color:#fff;border:0;border-radius:8px;padding:.6rem 1.1rem;font-weight:600;cursor:pointer}
+    #probeBtn:disabled{opacity:.6;cursor:wait}
     .warn{margin-top:2rem;padding:1rem 1.25rem;background:rgba(251,191,36,.1);border:1px solid rgba(251,191,36,.3);border-radius:10px;color:#fde68a;font-size:.85rem}
 </style>
 </head>
@@ -284,6 +378,93 @@ foreach ($results as $checks) {
             <?php endforeach; ?>
         </table>
     <?php endforeach; ?>
+
+    <h2>Upload size test</h2>
+    <div class="probe">
+        <p class="sub" style="margin-bottom:.75rem">
+            Sends test pieces of increasing size the same way the PDF uploader does, and shows the
+            first size that is rejected and <em>which layer</em> rejected it (PHP, or the web server /
+            proxy / CDN / firewall in front of PHP). Nothing is stored.
+        </p>
+        <button type="button" id="probeBtn">Test upload sizes</button>
+        <table id="probeTable" style="margin-top:.9rem;display:none"></table>
+        <div id="probeVerdict" class="banner" style="display:none;margin-top:.9rem"></div>
+    </div>
+    <script>
+    (function () {
+        var btn = document.getElementById('probeBtn');
+        var table = document.getElementById('probeTable');
+        var verdict = document.getElementById('probeVerdict');
+        var sizes = [0.25, 0.5, 1, 2, 4, 6, 8, 12, 16];   // MB per request
+        function esc(s) { var d = document.createElement('div'); d.textContent = s; return d.innerHTML; }
+        function row(size, ok, text) {
+            var tr = document.createElement('tr');
+            tr.innerHTML = '<td class="status ' + (ok ? 'ok' : 'fail') + '">' + (ok ? '✓' : '✕') + '</td>'
+                + '<td class="name">' + size + ' MB request</td><td class="detail">' + esc(text) + '</td>';
+            table.appendChild(tr);
+        }
+        btn.addEventListener('click', async function () {
+            btn.disabled = true; btn.textContent = 'Testing…';
+            table.innerHTML = ''; table.style.display = ''; verdict.style.display = 'none';
+            var lastOk = 0, failure = null;
+            for (var i = 0; i < sizes.length; i++) {
+                var mb = sizes[i];
+                var fd = new FormData();
+                fd.append('blob', new Blob([new Uint8Array(Math.round(mb * 1048576))]), 'probe.bin');
+                var t0 = performance.now();
+                // Some servers/proxies never answer an over-limit request —
+                // the browser would wait forever, exactly like a stuck upload.
+                var ctrl = new AbortController();
+                var timer = setTimeout(function () { ctrl.abort(); }, 30000);
+                try {
+                    var res = await fetch(location.pathname + location.search + '&probe=1', { method: 'POST', body: fd, cache: 'no-store', signal: ctrl.signal });
+                    clearTimeout(timer);
+                    var secs = ((performance.now() - t0) / 1000).toFixed(1);
+                    var text = await res.text(), data = null;
+                    try { data = JSON.parse(text); } catch (_) {}
+                    if (data && data.php && data.ok) {
+                        row(mb, true, 'HTTP ' + res.status + ' · PHP received ' + (data.bytes / 1048576).toFixed(2) + ' MB in ' + secs + 's');
+                        lastOk = mb; continue;
+                    }
+                    if (data && data.php) {
+                        failure = { mb: mb, layer: 'php', status: res.status,
+                            why: data.body_discarded ? 'request larger than PHP post_max_size'
+                               : (data.upload_error === 1 ? 'file larger than PHP upload_max_filesize' : 'PHP upload error ' + data.upload_error) };
+                    } else {
+                        var server = res.headers.get('server') || '';
+                        failure = { mb: mb, layer: 'server', status: res.status, server: server,
+                            why: 'rejected before reaching PHP' + (server ? ' (server: ' + server + ')' : '') };
+                    }
+                } catch (err) {
+                    clearTimeout(timer);
+                    failure = { mb: mb, layer: 'network', status: 0, why: err.name === 'AbortError'
+                        ? 'no response after 30 s — the request hung (a body-size or timeout limit in front of PHP)'
+                        : 'connection dropped / reset (' + err.message + ')' };
+                }
+                row(mb, false, (failure.status ? 'HTTP ' + failure.status + ' · ' : '') + failure.why);
+                break;
+            }
+            verdict.style.display = '';
+            if (!failure) {
+                verdict.className = 'banner good';
+                verdict.innerHTML = '<strong>All sizes up to 16 MB per request got through.</strong>The upload path is fine; if uploads still fail, check the PHP error log below and free disk space.';
+            } else {
+                verdict.className = 'banner bad';
+                var tip = failure.layer === 'php'
+                    ? 'Raise <code>upload_max_filesize</code> and <code>post_max_size</code> (e.g. 16M / 20M) in php.ini, <code>.user.ini</code> or your hosting panel.'
+                    : failure.layer === 'server'
+                        ? (failure.status === 413
+                            ? 'A request-body limit in front of PHP: nginx <code>client_max_body_size</code>, Apache <code>LimitRequestBody</code>, LiteSpeed "Max Request Body Size", ModSecurity <code>SecRequestBodyLimit</code>, or your CDN/WAF. Raise it to at least 4 MB.'
+                            : 'The web server, proxy/CDN or a firewall rule (often ModSecurity / Imunify360 / a WAF) blocked the request. Check its logs, or ask your host to allow larger request bodies for this site.')
+                        : 'A proxy, firewall or the network closed the connection — typical of a body-size or timeout limit in front of PHP.';
+                verdict.innerHTML = '<strong>Largest size that got through: ' + (lastOk ? lastOk + ' MB' : 'none') +
+                    ' · first failure at ' + failure.mb + ' MB</strong>' + tip +
+                    '<br><br>The PDF uploader sends 1–2 MB pieces and automatically shrinks them (down to 256 KB) when a piece is rejected, so it works as long as at least the 0.25 MB test passes.';
+            }
+            btn.disabled = false; btn.textContent = 'Run again';
+        });
+    })();
+    </script>
 
     <h2>PHP Error Log</h2>
     <?php if ($foundLog && $logTail !== ''): ?>

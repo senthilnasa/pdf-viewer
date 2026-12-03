@@ -5,6 +5,7 @@ require ROOT . '/includes/Auth.php';
 require ROOT . '/includes/PDF.php';
 require ROOT . '/includes/Analytics.php';
 require ROOT . '/includes/helpers.php';
+require_once ROOT . '/admin/partials/ui.php';
 
 $config = bootstrap();
 $auth->requireRole('viewer');
@@ -12,11 +13,25 @@ $auth->requireRole('viewer');
 $pdfManager = new PDF($config);
 $siteName   = getSetting('site_name', $config['site_name']);
 
+/** A Y-m-d date from the query string, or $default (arrays / junk / "" ignored). */
+function reportDate(string $key, string $default): string
+{
+    $v = get($key, '');
+    if (is_string($v) && preg_match('/^\d{4}-\d{2}-\d{2}$/', $v)) {
+        $d = DateTime::createFromFormat('!Y-m-d', $v);
+        if ($d && $d->format('Y-m-d') === $v) return $v;
+    }
+    return $default;
+}
+
+// Array / junk query values used to raise TypeErrors (trim(array)) or
+// warnings; dates are validated so the SQL never sees garbage.
+$_ip = get('visitor_ip', '');
 $filters = [
-    'pdf_id'     => get('pdf_id') ? (int)get('pdf_id') : null,
-    'date_from'  => get('date_from', date('Y-m-d', strtotime('-30 days'))),
-    'date_to'    => get('date_to', date('Y-m-d')),
-    'visitor_ip' => trim(get('visitor_ip', '')),
+    'pdf_id'     => is_scalar(get('pdf_id')) && (int)get('pdf_id') > 0 ? (int)get('pdf_id') : null,
+    'date_from'  => reportDate('date_from', date('Y-m-d', strtotime('-30 days'))),
+    'date_to'    => reportDate('date_to', date('Y-m-d')),
+    'visitor_ip' => is_string($_ip) ? mb_substr(trim($_ip), 0, 64) : '',
 ];
 
 // ── CSV exports ──
@@ -47,18 +62,19 @@ $printMode = get('print') === '1';
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Reports — <?= e($siteName) ?></title>
     <link rel="stylesheet" href="../<?= asset('assets/css/admin.css') ?>">
+    <script src="../<?= asset('assets/js/admin-validate.js') ?>" defer></script>
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js" defer></script>
     <style>
         /* ── User stat cards ── */
         .user-stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:1rem; }
-        .us-card    { background:#fff; border:1px solid #e2e8f0; border-radius:10px; padding:1rem 1.25rem; }
-        .us-label   { font-size:.72rem; font-weight:700; text-transform:uppercase; letter-spacing:.06em; color:#718096; }
-        .us-value   { font-size:1.8rem; font-weight:700; color:#1a202c; line-height:1.1; margin:.2rem 0; }
-        .us-sub     { font-size:.75rem; color:#a0aec0; }
+        .us-card    { background:var(--bg-secondary); border:1px solid var(--border); border-radius:var(--radius); padding:.875rem 1rem; }
+        .us-label   { font-size:.8125rem; font-weight:500; color:var(--text-muted); }
+        .us-value   { font-size:1.5rem; font-weight:650; color:var(--text); line-height:1.15; margin:.25rem 0; letter-spacing:-.02em; font-variant-numeric:tabular-nums; }
+        .us-sub     { font-size:.75rem; color:var(--text-muted); }
         .role-pill  { display:inline-block; padding:2px 10px; border-radius:9999px; font-size:.75rem; font-weight:600; }
-        .pill-admin  { background:#fed7d7; color:#9b2c2c; }
-        .pill-editor { background:#fefcbf; color:#7b341e; }
-        .pill-viewer { background:#bee3f8; color:#2c5282; }
+        .pill-admin  { background:var(--primary-light); color:var(--primary-dark); }
+        .pill-editor { background:#e0f2fe; color:#0369a1; }
+        .pill-viewer { background:var(--bg-subtle); color:#475569; }
 
         /* ── Print styles ── */
         @media print {
@@ -77,10 +93,10 @@ $printMode = get('print') === '1';
 
         /* ── Role bar ── */
         .role-bar-row { display:flex; align-items:center; gap:.5rem; margin:.3rem 0; }
-        .rb-label { width:60px; font-size:.78rem; color:#4a5568; text-transform:capitalize; }
-        .rb-wrap  { flex:1; height:8px; background:#edf2f7; border-radius:4px; overflow:hidden; }
-        .rb-fill  { height:100%; border-radius:4px; }
-        .rb-count { width:30px; font-size:.78rem; font-weight:600; color:#2d3748; text-align:right; }
+        .rb-label { width:60px; font-size:.8125rem; color:var(--text-secondary); text-transform:capitalize; }
+        .rb-wrap  { flex:1; height:6px; background:var(--bg-subtle); border-radius:3px; overflow:hidden; }
+        .rb-fill  { height:100%; border-radius:3px; }
+        .rb-count { width:30px; font-size:.8125rem; font-weight:600; color:var(--text); text-align:right; font-variant-numeric:tabular-nums; }
     </style>
 </head>
 <body class="admin-layout">
@@ -103,45 +119,60 @@ $printMode = get('print') === '1';
 
         <!-- Page header -->
         <div class="page-header no-print">
-            <div><h1>Reports</h1><p class="text-muted">Export and filter analytics data</p></div>
-            <div style="display:flex;gap:.5rem">
-                <button onclick="window.open('reports.php?<?= http_build_query(array_merge($_GET,['print'=>'1'])) ?>','_blank')" class="btn btn-outline">
-                    Print / Save PDF
+            <div class="page-header-text"><h1>Reports</h1><p class="page-subtitle"><?= e(date('M j, Y', strtotime($filters['date_from']))) ?> – <?= e(date('M j, Y', strtotime($filters['date_to']))) ?> · filter, print and export visit data</p></div>
+            <div class="page-actions">
+                <a href="?<?= e(http_build_query(array_merge($_GET,['export'=>'summary_csv']))) ?>" class="btn btn-outline"><?= icon('download', 16) ?>Export CSV</a>
+                <button type="button" onclick="window.open('reports.php?<?= e(http_build_query(array_merge($_GET,['print'=>'1']))) ?>','_blank')" class="btn btn-outline">
+                    <?= icon('report', 16) ?>Print / Save PDF
                 </button>
             </div>
         </div>
 
         <!-- ── Filters ── -->
         <div class="card no-print" style="margin-bottom:1.5rem">
-            <div class="card-header"><h3 class="card-title">Filters</h3></div>
             <div class="card-body">
-                <form method="GET" class="filters-form" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:1rem;align-items:end">
+                <?php $_today = date('Y-m-d'); $_rangeDays = (int)round((strtotime($filters['date_to']) - strtotime($filters['date_from'])) / 86400); ?>
+                <div style="display:flex;gap:.5rem;align-items:center;flex-wrap:wrap;margin-bottom:.875rem">
+                    <div class="segmented" role="group" aria-label="Quick date range">
+                        <?php foreach ([7, 30, 90] as $_qd): $_on = $filters['date_to'] === $_today && $_rangeDays === $_qd; ?>
+                        <a href="?<?= e(http_build_query(array_filter(['pdf_id' => $filters['pdf_id'], 'visitor_ip' => $filters['visitor_ip'], 'date_from' => date('Y-m-d', strtotime('-' . $_qd . ' days')), 'date_to' => $_today]))) ?>" class="<?= $_on ? 'active' : '' ?>"<?= $_on ? ' aria-current="true"' : '' ?>>Last <?= $_qd ?> days</a>
+                        <?php endforeach; ?>
+                    </div>
+                    <button type="button" class="btn btn-sm btn-outline filter-toggle" aria-controls="rpFilters" aria-expanded="false"><?= icon('filter', 15) ?>Filters</button>
+                </div>
+                <div class="filter-sheet" id="rpFilters">
+                <form method="GET" class="filters-form filter-grid filter-sheet-body" data-validate>
+                    <div class="filter-sheet-head"><span>Filters</span><button type="button" class="btn btn-icon" data-filter-close aria-label="Close filters"><?= icon('x', 18) ?></button></div>
                     <div class="form-group" style="margin:0">
-                        <label class="form-label">Document</label>
-                        <select name="pdf_id" class="form-control">
+                        <label class="form-label" for="rpDoc">Document</label>
+                        <select name="pdf_id" id="rpDoc" class="form-control">
                             <option value="">All Documents</option>
                             <?php foreach ($allDocs as $d): ?>
-                            <option value="<?= $d['id'] ?>" <?= $filters['pdf_id']===$d['id']?'selected':'' ?>><?= e(mb_substr($d['title'],0,40)) ?></option>
+                            <option value="<?= (int)$d['id'] ?>" <?= $filters['pdf_id'] === (int)$d['id'] ? 'selected' : '' ?>><?= e(mb_substr($d['title'],0,40)) ?></option>
                             <?php endforeach; ?>
                         </select>
                     </div>
                     <div class="form-group" style="margin:0">
-                        <label class="form-label">From Date</label>
-                        <input type="date" name="date_from" class="form-control" value="<?= e($filters['date_from']) ?>">
+                        <label class="form-label" for="rpFrom">From</label>
+                        <input type="date" name="date_from" id="rpFrom" class="form-control" required max="<?= date('Y-m-d') ?>" value="<?= e($filters['date_from']) ?>"
+                               onchange="document.getElementById('rpTo').min = this.value">
                     </div>
                     <div class="form-group" style="margin:0">
-                        <label class="form-label">To Date</label>
-                        <input type="date" name="date_to" class="form-control" value="<?= e($filters['date_to']) ?>">
+                        <label class="form-label" for="rpTo">To</label>
+                        <input type="date" name="date_to" id="rpTo" class="form-control" required min="<?= e($filters['date_from']) ?>" value="<?= e($filters['date_to']) ?>"
+                               data-msg-min="The end date must be on or after the start date.">
                     </div>
                     <div class="form-group" style="margin:0">
-                        <label class="form-label">Visitor IP</label>
-                        <input type="text" name="visitor_ip" class="form-control" placeholder="e.g. 1.2.3.4" value="<?= e($filters['visitor_ip']) ?>">
+                        <label class="form-label" for="rpIp">Visitor IP</label>
+                        <input type="text" name="visitor_ip" id="rpIp" class="form-control mono" placeholder="e.g. 1.2.3.4" maxlength="64"
+                               pattern="[0-9A-Fa-f:.]*" data-msg-pattern="Use an IPv4 / IPv6 address or part of one (digits, dots, colons)." value="<?= e($filters['visitor_ip']) ?>">
                     </div>
-                    <div style="display:flex;gap:.5rem">
-                        <button type="submit" class="btn btn-primary">Apply</button>
-                        <a href="reports.php" class="btn btn-outline">Reset</a>
+                    <div class="filter-actions">
+                        <button type="submit" class="btn btn-primary"><?= icon('filter', 15) ?>Apply</button>
+                        <a href="reports.php" class="btn btn-ghost">Reset</a>
                     </div>
                 </form>
+                </div>
             </div>
         </div>
 
@@ -185,7 +216,7 @@ $printMode = get('print') === '1';
                 <div style="display:flex;gap:2rem;flex-wrap:wrap;align-items:center">
                     <div style="flex:1;min-width:180px">
                         <?php
-                        $roleColors = ['admin'=>'#e53e3e','editor'=>'#d69e2e','viewer'=>'#3182ce'];
+                        $roleColors = ['admin'=>'#4f46e5','editor'=>'#0ea5e9','viewer'=>'#94a3b8'];
                         $roleTotal  = max(1, array_sum(array_values($roleMap)));
                         foreach (['admin','editor','viewer'] as $role):
                             $cnt = $roleMap[$role] ?? 0;
@@ -215,27 +246,29 @@ $printMode = get('print') === '1';
                 </div>
             </div>
             <!-- Period totals -->
-            <div style="display:flex;gap:2rem;padding:.75rem 1.25rem;background:#f7fafc;border-bottom:1px solid #e2e8f0;font-size:.85rem">
-                <div><strong><?= number_format($rangeViews) ?></strong> <span style="color:#718096">total views</span></div>
-                <div><strong><?= number_format($rangeUnique) ?></strong> <span style="color:#718096">unique visitors</span></div>
-                <div><strong><?= count($summaryData) ?></strong> <span style="color:#718096">documents</span></div>
+            <div class="card-strip">
+                <div><strong><?= number_format($rangeViews) ?></strong> total views</div>
+                <div><strong><?= number_format($rangeUnique) ?></strong> unique visitors</div>
+                <div><strong><?= count($summaryData) ?></strong> documents</div>
             </div>
             <div class="card-body" style="padding:0">
+                <div class="table-responsive">
                 <table class="table">
-                    <thead><tr><th>Document</th><th>Slug</th><th>Total Views</th><th>Unique Visitors</th><th>Last Visit</th></tr></thead>
+                    <thead><tr><th>Document</th><th class="hide-sm">Slug</th><th class="num">Views</th><th class="num">Unique</th><th class="hide-sm">Last visit</th></tr></thead>
                     <tbody>
                     <?php foreach ($summaryData as $row): ?>
                     <tr>
-                        <td><?= e($row['document']) ?></td>
-                        <td><code><?= e($row['slug']) ?></code></td>
-                        <td><?= number_format($row['views']) ?></td>
-                        <td><?= number_format($row['unique_visitors']) ?></td>
-                        <td><?= $row['last_visit'] ? formatDate($row['last_visit']) : '—' ?></td>
+                        <td><strong><?= e($row['document']) ?></strong></td>
+                        <td class="hide-sm"><code><?= e($row['slug']) ?></code></td>
+                        <td class="num"><?= number_format($row['views']) ?></td>
+                        <td class="num"><?= number_format($row['unique_visitors']) ?></td>
+                        <td class="nowrap muted hide-sm"><?= $row['last_visit'] ? formatDate($row['last_visit']) : '—' ?></td>
                     </tr>
                     <?php endforeach; ?>
                     <?php if (empty($summaryData)): ?><tr><td colspan="5" class="text-center text-muted">No data</td></tr><?php endif; ?>
                     </tbody>
                 </table>
+                </div>
             </div>
         </div>
 
@@ -245,22 +278,24 @@ $printMode = get('print') === '1';
                 <h3 class="card-title">Detailed Visit Log</h3>
                 <a href="?<?= http_build_query(array_merge($_GET,['export'=>'csv'])) ?>" class="btn btn-sm btn-outline no-print">Export CSV</a>
             </div>
-            <div class="card-body" style="padding:0;overflow-x:auto">
+            <div class="card-body" style="padding:0">
+                <div class="table-responsive table-scroll">
                 <table class="table">
-                    <thead><tr><th>Document</th><th>Visitor IP</th><th>Referrer</th><th>Time</th><th>User Agent</th></tr></thead>
+                    <thead><tr><th>Time</th><th>Document</th><th>Visitor IP</th><th class="hide-sm">Referrer</th><th class="hide-md">User agent</th></tr></thead>
                     <tbody>
                     <?php foreach (array_slice($reportData, 0, 200) as $row): ?>
                     <tr>
+                        <td class="nowrap muted tabular"><?= e($row['visit_time']) ?></td>
                         <td><?= e($row['document']) ?></td>
-                        <td><?= e($row['visitor_ip']) ?></td>
-                        <td><?= e(mb_substr($row['referrer'] ?? '—', 0, 60)) ?></td>
-                        <td><?= e($row['visit_time']) ?></td>
-                        <td title="<?= e($row['user_agent']) ?>" style="max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><?= e(mb_substr($row['user_agent'] ?? '', 0, 60)) ?></td>
+                        <td><code><?= e($row['visitor_ip']) ?></code></td>
+                        <td class="hide-sm muted" style="max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="<?= e($row['referrer'] ?? '') ?>"><?= e(mb_substr($row['referrer'] ?? '—', 0, 60)) ?></td>
+                        <td class="hide-md muted" title="<?= e($row['user_agent']) ?>" style="max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><?= e(mb_substr($row['user_agent'] ?? '', 0, 60)) ?></td>
                     </tr>
                     <?php endforeach; ?>
                     <?php if (empty($reportData)): ?><tr><td colspan="5" class="text-center text-muted">No records</td></tr><?php endif; ?>
                     </tbody>
                 </table>
+                </div>
                 <?php if (count($reportData) > 200): ?>
                 <p class="text-muted" style="padding:.75rem 1rem;font-size:.85rem">
                     Showing 200 of <?= number_format(count($reportData)) ?> records. Export CSV for full data.
@@ -279,7 +314,7 @@ document.addEventListener('DOMContentLoaded', function () {
     const rolesData = <?= json_encode(array_values($userStats['by_role'])) ?>;
     // Chart.js comes from a CDN: if it failed to load, skip charts instead of throwing
     if (uCtx && rolesData.length && typeof Chart !== 'undefined') {
-        const cols = { admin:'#e53e3e', editor:'#d69e2e', viewer:'#3182ce' };
+        const cols = { admin:'#4f46e5', editor:'#0ea5e9', viewer:'#94a3b8' };
         new Chart(uCtx, {
             type: 'doughnut',
             data: {

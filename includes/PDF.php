@@ -411,7 +411,33 @@ class PDF
              WHERE id = ? AND (max_views IS NULL OR view_count < max_views)',
             [$linkId]
         );
-        return $stmt->rowCount() === 1;
+        if ($stmt->rowCount() !== 1) {
+            return false;
+        }
+
+        // The view that used up the last allowed one tells the link's creator.
+        // Only one request can move view_count onto max_views (atomic UPDATE
+        // above), so this fires exactly once per link.
+        try {
+            $link = Database::fetchOne(
+                'SELECT sl.view_count, sl.max_views, sl.created_by, sl.pdf_id, p.title
+                 FROM share_links sl JOIN pdf_documents p ON p.id = sl.pdf_id WHERE sl.id = ?',
+                [$linkId]
+            );
+            if ($link && $link['max_views'] !== null && (int)$link['view_count'] === (int)$link['max_views']
+                && class_exists('Notification')) {
+                Notification::notify(
+                    (int)$link['created_by'],
+                    Notification::TYPE_WARNING,
+                    'Share link view limit reached',
+                    "A share link for \"{$link['title']}\" reached its limit of {$link['max_views']} view(s) and no longer works.",
+                    '../admin/pdfs.php?action=share&id=' . (int)$link['pdf_id']
+                );
+            }
+        } catch (Throwable $e) {
+            error_log('Share-link limit notification failed: ' . $e->getMessage());
+        }
+        return true;
     }
 
     public function getShareLinks(int $pdfId): array

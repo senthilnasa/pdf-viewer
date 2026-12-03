@@ -90,12 +90,22 @@ ErrorDocument 500 /errors/404.php
     # URL Routing
     # ----------------------------------------------------------
 
+    # Canonical URLs (301) so relative links / assets resolve against the right
+    # folder. %{REQUEST_URI} keeps any install sub-directory; the query string
+    # (e.g. ?token=) is carried over automatically.
+    #   /pdf/{slug}/ -> /pdf/{slug}
+    RewriteCond %{REQUEST_URI} ^(.*/pdf/[A-Za-z0-9_-]+)/$
+    RewriteRule ^pdf/[A-Za-z0-9_-]+/$ %1 [R=301,L]
+    #   /admin -> /admin/
+    RewriteCond %{REQUEST_URI} ^(.*/admin)$
+    RewriteRule ^admin$ %1/ [R=301,L]
+
     # Skip rewriting for existing files/dirs
     RewriteCond %{REQUEST_FILENAME} !-f
     RewriteCond %{REQUEST_FILENAME} !-d
 
     # PDF viewer: /pdf/{slug}
-    RewriteRule ^pdf/([a-z0-9_-]+)/?$ viewer/index.php?slug=$1 [QSA,L]
+    RewriteRule ^pdf/([a-z0-9_-]+)$ viewer/index.php?slug=$1 [QSA,L]
 
     # PDF viewer with share token: /pdf/{slug}?token=xxx handled by query string
     # (no extra rule needed — QSA passes the token)
@@ -104,7 +114,7 @@ ErrorDocument 500 /errors/404.php
     RewriteRule ^sitemap\.xml$ index.php?route=sitemap [QSA,L]
 
     # Admin login shortcut
-    RewriteRule ^admin/?$ admin/index.php [QSA,L]
+    RewriteRule ^admin/$ admin/index.php [QSA,L]
     RewriteRule ^logout/?$ api/auth.php?action=logout [QSA,L]
 
     # Main router fallback

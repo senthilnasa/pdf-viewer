@@ -228,33 +228,75 @@ if ($_demoActive) {
 })();
 </script>
 <?php endif; ?>
+<?php
+require_once __DIR__ . '/ui.php';
+// Breadcrumbs: pages may set $breadcrumbs = [['Label', 'url'], …, ['Current page']]
+if (!isset($breadcrumbs) || !is_array($breadcrumbs)) {
+    $_crumbMap = [
+        'index'         => ['Content', 'Dashboard'],
+        'pdfs'          => ['Content', 'Documents'],
+        'categories'    => ['Content', 'Categories'],
+        'analytics'     => ['Insights', 'Analytics'],
+        'reports'       => ['Insights', 'Reports'],
+        'team'          => ['Admin', 'Team'],
+        'viewer-style'  => ['Admin', 'Viewer style'],
+        'audit-logs'    => ['Admin', 'Audit log'],
+        'settings'      => ['Admin', 'Settings'],
+        'profile'       => ['Account', 'My Profile'],
+        'notifications' => ['Account', 'Notifications'],
+    ];
+    [$_crumbSection, $_crumbTitle] = $_crumbMap[basename($_SERVER['PHP_SELF'], '.php')] ?? [null, ''];
+    $breadcrumbs = [];
+    if ($_crumbSection) $breadcrumbs[] = [$_crumbSection, null];
+    if ($_crumbTitle !== '') $breadcrumbs[] = [$_crumbTitle];
+}
+// The documents list has its own search box, so the topbar one is hidden there
+$_canSearchDocs = in_array($user['role'] ?? '', ['admin', 'editor'], true);
+$_searchValue   = (basename($_SERVER['PHP_SELF'], '.php') === 'pdfs' && is_string($_GET['search'] ?? null)) ? $_GET['search'] : '';
+?>
 <header class="admin-topbar">
-    <button class="sidebar-toggle" id="sidebarToggle" aria-label="Toggle sidebar">
-        <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" width="22" height="22">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h16"/>
-        </svg>
+    <button type="button" class="sidebar-toggle" id="sidebarToggle" aria-label="Open menu"><?= icon('menu', 18) ?></button>
+
+    <nav class="breadcrumbs" aria-label="Breadcrumb">
+        <?php $_last = count($breadcrumbs) - 1; foreach ($breadcrumbs as $_i => $_c):
+            $_label = (string)($_c[0] ?? ''); $_url = $_c[1] ?? null; ?>
+            <?php if ($_i > 0): ?><span class="crumb-sep" aria-hidden="true"><?= icon('chevron-right', 14) ?></span><?php endif; ?>
+            <?php if ($_i === $_last): ?>
+                <span class="crumb-current" aria-current="page"><?= e($_label) ?></span>
+            <?php elseif ($_url): ?>
+                <a href="<?= e($_url) ?>" class="crumb-parent"><?= e($_label) ?></a>
+            <?php else: ?>
+                <span class="crumb-parent"><?= e($_label) ?></span>
+            <?php endif; ?>
+        <?php endforeach; ?>
+    </nav>
+
+    <button type="button" class="topbar-search-btn" id="cmdkOpen" aria-label="Search and jump to… (Ctrl+K)">
+        <?= icon('search', 15) ?><span><?= $_canSearchDocs ? 'Search documents and pages…' : 'Jump to…' ?></span><kbd>Ctrl K</kbd>
     </button>
+
     <div class="topbar-right">
+        <button type="button" class="icon-btn theme-toggle" id="themeToggle" aria-label="Toggle dark mode" title="Toggle dark mode">
+            <span class="icon-sun"><?= icon('sun', 18) ?></span><span class="icon-moon"><?= icon('moon', 18) ?></span>
+        </button>
         <div style="position:relative">
-            <button class="notif-bell" id="notifBellBtn" aria-label="Notifications" aria-haspopup="true" aria-expanded="false">
-                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" width="20" height="20">
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9"/>
-                </svg>
+            <button type="button" class="notif-bell" id="notifBellBtn" aria-label="Notifications<?= $_notifUnread > 0 ? ' (' . (int)$_notifUnread . ' unread)' : '' ?>" aria-haspopup="true" aria-expanded="false">
+                <?= icon('bell', 18) ?>
                 <?php if ($_notifUnread > 0): ?><span class="bell-dot"></span><?php endif; ?>
             </button>
             <div class="notif-dropdown" id="notifDropdown">
                 <div class="notif-dropdown-header">
                     <span>Notifications</span>
-                    <?php if ($_notifUnread > 0): ?><span class="badge badge-primary"><?= $_notifUnread ?> new</span><?php endif; ?>
+                    <?php if ($_notifUnread > 0): ?><span class="badge badge-primary"><?= (int)$_notifUnread ?> new</span><?php endif; ?>
                 </div>
                 <?php if (empty($_notifRecent)): ?>
-                <div class="notif-dropdown-empty">You're all caught up.</div>
+                <div class="notif-dropdown-empty">You&rsquo;re all caught up.</div>
                 <?php else: ?>
                     <?php foreach ($_notifRecent as $n): ?>
                     <a href="<?= e($n['action_url'] ?: '../admin/notifications.php') ?>" class="notif-dropdown-item <?= $n['read_at'] ? '' : 'unread' ?>">
-                        <strong style="display:block;font-size:.82rem;margin-bottom:.15rem"><?= e($n['title']) ?></strong>
-                        <span style="display:block;font-size:.78rem;color:var(--text-muted);margin-bottom:.25rem"><?= e(mb_substr($n['message'], 0, 90)) ?></span>
-                        <small style="color:#999;font-size:.72rem"><?= timeAgo($n['created_at']) ?></small>
+                        <span class="ni-title"><?= e($n['title']) ?></span>
+                        <span class="ni-msg"><?= e(mb_substr($n['message'], 0, 90)) ?></span>
+                        <span class="ni-time"><?= timeAgo($n['created_at']) ?></span>
                     </a>
                     <?php endforeach; ?>
                 <?php endif; ?>
@@ -263,41 +305,69 @@ if ($_demoActive) {
                 </div>
             </div>
         </div>
+        <span class="topbar-divider" aria-hidden="true"></span>
         <div style="position:relative">
-            <button class="user-menu" id="userMenuBtn" aria-haspopup="true" aria-expanded="false" style="background:none;border:none;cursor:pointer;padding:.25rem .4rem;border-radius:8px;transition:background-color var(--dur-fast)">
-                <div class="user-avatar"><?= strtoupper(mb_substr($user['name'] ?? 'U', 0, 1)) ?></div>
-                <div class="user-info">
+            <button type="button" class="user-menu" id="userMenuBtn" aria-haspopup="true" aria-expanded="false" aria-label="Account menu">
+                <span class="user-avatar"><?= e(strtoupper(mb_substr($user['name'] ?? 'U', 0, 1))) ?></span>
+                <span class="user-info">
                     <span class="user-name"><?= e($user['name'] ?? '') ?></span>
-                    <span class="user-role badge badge-<?= $user['role'] === 'admin' ? 'primary' : 'success' ?>"><?= e($user['role'] ?? '') ?></span>
-                </div>
+                    <span class="user-role badge"><?= e(ucfirst($user['role'] ?? '')) ?></span>
+                </span>
+                <?= icon('chevron-down', 14, 'chev') ?>
             </button>
-            <div class="notif-dropdown" id="userDropdown" style="width:200px">
-                <a href="../admin/profile.php" class="notif-dropdown-item">
-                    <span style="display:flex;align-items:center;gap:.55rem;font-size:.85rem;font-weight:600">
-                        <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" width="16" height="16"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z"/></svg>
-                        My Profile
-                    </span>
-                </a>
-                <a href="../admin/notifications.php" class="notif-dropdown-item">
-                    <span style="display:flex;align-items:center;gap:.55rem;font-size:.85rem;font-weight:600">
-                        <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" width="16" height="16"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9"/></svg>
-                        Notifications
-                    </span>
-                </a>
-                <a href="../api/auth.php?action=logout" class="notif-dropdown-item">
-                    <span style="display:flex;align-items:center;gap:.55rem;font-size:.85rem;font-weight:600;color:var(--danger)">
-                        <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" width="16" height="16"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1"/></svg>
-                        Logout
-                    </span>
-                </a>
+            <div class="notif-dropdown menu-dropdown" id="userDropdown">
+                <div class="menu-head">
+                    <strong><?= e($user['name'] ?? '') ?></strong>
+                    <span><?= e($user['email'] ?? '') ?></span>
+                </div>
+                <a href="../admin/profile.php" class="notif-dropdown-item"><?= icon('user', 16) ?>My Profile</a>
+                <a href="../admin/notifications.php" class="notif-dropdown-item"><?= icon('bell', 16) ?>Notifications<?php if ($_notifUnread > 0): ?><span class="nav-badge"><?= (int)$_notifUnread ?></span><?php endif; ?></a>
+                <a href="../" target="_blank" rel="noopener" class="notif-dropdown-item"><?= icon('external', 16) ?>View Site</a>
+                <div class="menu-sep" role="separator"></div>
+                <a href="../api/auth.php?action=logout" class="notif-dropdown-item danger"><?= icon('logout', 16) ?>Log out</a>
             </div>
         </div>
     </div>
 </header>
+
 <script>
-    document.getElementById('sidebarToggle')?.addEventListener('click', () => {
-        document.getElementById('sidebar')?.classList.toggle('open');
-    });
+    // Mobile off-canvas sidebar. The open sidebar sits above the topbar (and
+    // its hamburger), so it must be closable from inside: close button,
+    // backdrop tap, Escape, following a link, or growing back to desktop width.
+    (function () {
+        var sidebar  = document.getElementById('sidebar');
+        var toggle   = document.getElementById('sidebarToggle');
+        var backdrop = document.getElementById('sidebarBackdrop');
+        var closeBtn = document.getElementById('sidebarClose');
+        if (!sidebar || !toggle) return;
+
+        function setOpen(open) {
+            sidebar.classList.toggle('open', open);
+            if (backdrop) backdrop.classList.toggle('open', open);
+            document.body.classList.toggle('sidebar-open', open);
+            toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+            if (open && closeBtn) closeBtn.focus();
+        }
+        function isOpen() { return sidebar.classList.contains('open'); }
+
+        toggle.setAttribute('aria-controls', 'sidebar');
+        toggle.setAttribute('aria-expanded', 'false');
+        toggle.addEventListener('click', function (e) {
+            e.stopPropagation();
+            setOpen(!isOpen());
+        });
+        if (closeBtn) closeBtn.addEventListener('click', function () { setOpen(false); toggle.focus(); });
+        if (backdrop) backdrop.addEventListener('click', function () { setOpen(false); });
+        document.addEventListener('keydown', function (e) {
+            if (e.key === 'Escape' && isOpen()) { setOpen(false); toggle.focus(); }
+        });
+        sidebar.addEventListener('click', function (e) {
+            if (e.target.closest && e.target.closest('a.nav-item')) setOpen(false);
+        });
+        var mq = window.matchMedia('(min-width: 769px)');
+        var onMq = function () { if (mq.matches && isOpen()) setOpen(false); };
+        if (mq.addEventListener) mq.addEventListener('change', onMq); else if (mq.addListener) mq.addListener(onMq);
+    })();
 
     (function () {
         var btn = document.getElementById('notifBellBtn');
@@ -306,6 +376,10 @@ if ($_demoActive) {
 
         btn.addEventListener('click', function (e) {
             e.stopPropagation();
+            // Only one topbar dropdown open at a time
+            document.querySelectorAll('.admin-topbar .notif-dropdown.open').forEach(function (d) {
+                if (d !== dropdown) d.classList.remove('open');
+            });
             var isOpen = dropdown.classList.toggle('open');
             btn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
         });
@@ -332,12 +406,23 @@ if ($_demoActive) {
 
         btn.addEventListener('click', function (e) {
             e.stopPropagation();
+            // Only one topbar dropdown open at a time
+            document.querySelectorAll('.admin-topbar .notif-dropdown.open').forEach(function (d) {
+                if (d !== dropdown) d.classList.remove('open');
+            });
             var isOpen = dropdown.classList.toggle('open');
             btn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
         });
 
         document.addEventListener('click', function (e) {
             if (!dropdown.contains(e.target) && e.target !== btn && !btn.contains(e.target)) {
+                dropdown.classList.remove('open');
+                btn.setAttribute('aria-expanded', 'false');
+            }
+        });
+
+        document.addEventListener('keydown', function (e) {
+            if (e.key === 'Escape') {
                 dropdown.classList.remove('open');
                 btn.setAttribute('aria-expanded', 'false');
             }

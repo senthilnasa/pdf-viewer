@@ -9,8 +9,9 @@ require ROOT . '/includes/helpers.php';
 $config     = bootstrap();
 $pdfManager = new PDF($config);
 
-$slug  = get('slug', '');
-$token = get('token', '');
+// Array params (?slug[]=x) used to reach typed methods and fatally error (500)
+$slug  = is_string($v = get('slug', ''))  ? $v : '';
+$token = is_string($v = get('token', '')) ? $v : '';
 
 // ------------------------------------------------------------------
 // Resolve document
@@ -32,7 +33,8 @@ $shareLink = null;
 if ($token) {
     $rawLink = $pdfManager->getShareLinkByToken($token);
 
-    $sharePass      = trim(get('share_pass', post('share_pass', '')));
+    $sharePass      = get('share_pass', post('share_pass', ''));
+    $sharePass      = is_string($sharePass) ? trim($sharePass) : '';
     $sharePassError = '';
 
     if ($rawLink && $rawLink['password']) {
@@ -146,14 +148,24 @@ $prefs = array_merge([
     'header_bg'       => '#1e293b',
     'header_color'    => '#ffffff',
     'footer_text'     => getSetting('site_name', $config['site_name']) . ' · Powered by PDF Viewer',
-    'footer_bg'       => '#f1f5f9',
-    'footer_color'    => '#64748b',
+    'footer_bg'       => '#0f172a',
+    'footer_color'    => '#94a3b8',
     'show_page_num'   => true,
     'show_file_info'  => true,
     'show_share_btn'  => true,
     'show_download'   => true,
     'theme'           => 'dark',
 ], $globalPrefs, $docPrefs);
+
+// A blank title saved in the Header & Footer Manager means "use the
+// document's own title" (the form says so) — it used to blank every title.
+if (trim((string)$prefs['header_title']) === '') {
+    $prefs['header_title'] = $pdf['title'];
+}
+// Only known themes reach the class attribute / CSS
+if (!in_array($prefs['theme'], ['dark', 'light', 'auto'], true)) {
+    $prefs['theme'] = 'dark';
+}
 
 // Security: style prefs cannot override the actual download permission
 $prefs['show_download'] = $prefs['show_download']
@@ -166,7 +178,7 @@ $metaDesc  = $pdf['meta_desc'] ?: $pdf['description'] ?? '';
 $gaId      = getSetting('ga_measurement_id', '');
 // "Enable Flipbook Mode" setting was saved but never read: the Flipbook
 // button and the "default view = flipbook" auto-open were always active.
-$flipbookEnabled = (bool)getSetting('enable_flipbook', $config['enable_flipbook'] ?? false);
+$flipbookEnabled = (bool)getSetting('enable_flipbook', $config['enable_flipbook'] ?? true);
 $defaultView     = $flipbookEnabled ? getSetting('default_view', 'pdf') : 'pdf';
 $cfToken   = getSetting('cloudflare_token', '');
 
@@ -175,14 +187,77 @@ $pdfUrl = $config['base_url'] . '/api/serve-pdf.php?id=' . $pdf['id']
     . ($token ? '&token=' . urlencode($token) : '');
 
 $shareUrl = $config['base_url'] . '/pdf/' . $pdf['slug'];
+// Root-relative prefix for local assets. Relative "../assets" broke when the
+// page was opened as /pdf/{slug}/ (trailing slash) or /viewer/index.php?slug=.
+$assetBase = rtrim((string)(parse_url($config['base_url'], PHP_URL_PATH) ?? ''), '/');
 $fileSizeHuman = $pdfManager->humanFileSize($pdf['file_size']);
+
+// ------------------------------------------------------------------
+// Presentation helpers: inline SVG icons for the viewer chrome
+// ------------------------------------------------------------------
+$ico = static function (string $name, int $size = 18): string {
+    static $paths = [
+        'doc'        => 'M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z',
+        'disk'       => 'M4 7v10c0 2.21 3.582 4 8 4s8-1.79 8-4V7M4 7c0 2.21 3.582 4 8 4s8-1.79 8-4M4 7c0-2.21 3.582-4 8-4s8 1.79 8 4',
+        'share'      => 'M4 12v7a2 2 0 002 2h12a2 2 0 002-2v-7M16 6l-4-4-4 4M12 2v13',
+        'download'   => 'M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4',
+        'edit'       => 'M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z',
+        'book'       => 'M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.746 0 3.332.477 4.5 1.253v13C19.832 18.477 18.246 18 16.5 18c-1.746 0-3.332.477-4.5 1.253',
+        'dots-v'     => 'M12 5h.01M12 12h.01M12 19h.01',
+        'dots-h'     => 'M5 12h.01M12 12h.01M19 12h.01',
+        'sidebar'    => 'M5 4h14a1 1 0 011 1v14a1 1 0 01-1 1H5a1 1 0 01-1-1V5a1 1 0 011-1zm4 0v16',
+        'prev'       => 'M15 19l-7-7 7-7',
+        'next'       => 'M9 5l7 7-7 7',
+        'up'         => 'M5 15l7-7 7 7',
+        'down'       => 'M19 9l-7 7-7-7',
+        'minus'      => 'M5 12h14',
+        'plus'       => 'M12 5v14m7-7H5',
+        'fit-width'  => 'M3 12h18M7 8l-4 4 4 4M17 8l4 4-4 4',
+        'fit-page'   => 'M8 3H5a2 2 0 00-2 2v3m18 0V5a2 2 0 00-2-2h-3m0 18h3a2 2 0 002-2v-3M3 16v3a2 2 0 002 2h3',
+        'rotate'     => 'M21 4v6h-6M19.36 15a8 8 0 11-1.88-8.32L21 10',
+        'expand'     => 'M4 8V4m0 0h4M4 4l5 5m11-1V4m0 0h-4m4 0l-5 5M4 16v4m0 0h4m-4 0l5-5m11 5l-5-5m5 5v-4m0 4h-4',
+        'collapse'   => 'M9 4v5H4m11-5v5h5M9 20v-5H4m11 5v-5h5',
+        'search'     => 'M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z',
+        'close'      => 'M6 18L18 6M6 6l12 12',
+        'copy'       => 'M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z',
+        'check'      => 'M5 13l4 4L19 7',
+        'link'       => 'M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1',
+        'mail'       => 'M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z',
+        'chat'       => 'M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z',
+        'more-share' => 'M8.684 13.342C8.886 12.938 9 12.482 9 12c0-.482-.114-.938-.316-1.342m0 2.684a3 3 0 110-2.684m0 2.684l6.632 3.316m-6.632-6l6.632-3.316m0 0a3 3 0 105.367-2.684 3 3 0 00-5.367 2.684zm0 9.316a3 3 0 105.368 2.684 3 3 0 00-5.368-2.684z',
+        'home'       => 'M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6',
+    ];
+    $w = in_array($name, ['dots-v', 'dots-h'], true) ? '3' : '1.8';
+    return '<svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="' . $w
+        . '" stroke-linecap="round" stroke-linejoin="round" width="' . $size . '" height="' . $size
+        . '" aria-hidden="true" focusable="false"><path d="' . ($paths[$name] ?? '') . '"/></svg>';
+};
+$brandIco = static function (string $name): string {
+    static $paths = [
+        'x'        => 'M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z',
+        'linkedin' => 'M20.447 20.452h-3.554v-5.569c0-1.328-.027-3.037-1.852-3.037-1.853 0-2.136 1.445-2.136 2.939v5.667H9.351V9h3.414v1.561h.046c.477-.9 1.637-1.85 3.37-1.85 3.601 0 4.267 2.37 4.267 5.455v6.286zM5.337 7.433a2.062 2.062 0 01-2.063-2.065 2.064 2.064 0 112.063 2.065zm1.782 13.019H3.555V9h3.564v11.452z',
+        'facebook' => 'M24 12.073C24 5.405 18.627 0 12 0S0 5.405 0 12.073C0 18.1 4.388 23.094 10.125 24v-8.437H7.078v-3.49h3.047V9.43c0-3.007 1.792-4.669 4.533-4.669 1.312 0 2.686.235 2.686.235v2.953H15.83c-1.491 0-1.956.925-1.956 1.874v2.25h3.328l-.532 3.49h-2.796V24C19.612 23.094 24 18.1 24 12.073z',
+    ];
+    return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" width="18" height="18" aria-hidden="true" focusable="false"><path d="' . ($paths[$name] ?? '') . '"/></svg>';
+};
+$isLoggedIn  = $auth->isLoggedIn();
+$hasHeader   = !empty($prefs['show_header']);
+$hasFooter   = !empty($prefs['show_footer']);
+$shareTitle  = (string)$pdf['title'];
+$shareLinks  = [
+    ['x',        'X',        'https://twitter.com/intent/tweet?url=' . urlencode($shareUrl) . '&text=' . urlencode($shareTitle)],
+    ['linkedin', 'LinkedIn', 'https://www.linkedin.com/sharing/share-offsite/?url=' . urlencode($shareUrl)],
+    ['facebook', 'Facebook', 'https://www.facebook.com/sharer/sharer.php?u=' . urlencode($shareUrl)],
+    ['whatsapp', 'WhatsApp', 'https://wa.me/?text=' . urlencode($shareTitle . ' ' . $shareUrl)],
+    ['email',    'Email',    'mailto:?subject=' . rawurlencode($shareTitle) . '&body=' . rawurlencode($shareUrl)],
+];
 ?>
 <!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
     <?php require ROOT . '/admin/partials/head-meta.php'; ?>
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <title><?= e($metaTitle) ?></title>
     <meta name="description" content="<?= e($metaDesc) ?>">
     <!-- OpenGraph -->
@@ -198,407 +273,228 @@ $fileSizeHuman = $pdfManager->humanFileSize($pdf['file_size']);
     <?php if ($cfToken): ?>
     <script defer src='https://static.cloudflareinsights.com/beacon.min.js' data-cf-beacon='<?= e(json_encode(['token' => $cfToken])) ?>'></script>
     <?php endif; ?>
-    <link rel="stylesheet" href="../<?= asset('assets/css/viewer.css') ?>">
-    <style>
-    /* ================================================================
-       FLIPBOOK OVERLAY — dearFlip / pdf-flip style
-    ================================================================ */
-    .fb-overlay {
-        position: fixed; inset: 0; z-index: 9000;
-        background: #0b0f19;
-        display: flex; flex-direction: column;
-        align-items: center;
-        overflow: hidden;
-        animation: fbOverlayIn .25s ease-out;
-    }
-    .fb-overlay.fb-hidden { display: none; animation: none; }
-    @keyframes fbOverlayIn {
-        from { opacity: 0; }
-        to   { opacity: 1; }
-    }
-
-    /* Top bar */
-    .fb-top {
-        width: 100%; display: flex; align-items: center;
-        justify-content: space-between;
-        padding: .6rem 1.25rem;
-        background: rgba(255,255,255,.04);
-        border-bottom: 1px solid rgba(255,255,255,.08);
-        flex-shrink: 0;
-        backdrop-filter: blur(10px);
-        -webkit-backdrop-filter: blur(10px);
-    }
-    .fb-top-title { color: #e2e8f0; font-size: .9rem; font-weight: 600; }
-    .fb-top-actions { display: flex; gap: .5rem; }
-    .fb-icon-btn {
-        background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.12);
-        color: #cbd5e0; border-radius: 6px; padding: .35rem .65rem;
-        cursor: pointer; font-size: .82rem; display: flex; align-items: center; gap: .35rem;
-        transition: background .18s ease, color .18s ease, transform .18s cubic-bezier(.2,.8,.2,1), box-shadow .18s ease, border-color .18s ease;
-    }
-    .fb-icon-btn:hover {
-        background: rgba(255,255,255,.18);
-        color: #fff;
-        transform: translateY(-1px);
-        box-shadow: 0 2px 8px rgba(0,0,0,.25);
-    }
-    .fb-icon-btn:active {
-        transform: translateY(0);
-    }
-    .fb-icon-btn.fb-active {
-        background: #4f46e5; border-color: #6366f1; color: #fff;
-        box-shadow: 0 2px 10px rgba(79,70,229,.35);
-    }
-
-    /* Loading */
-    .fb-loading {
-        position: absolute; inset: 0; display: flex; flex-direction: column;
-        align-items: center; justify-content: center; gap: 1.25rem; z-index: 10;
-        background: #0b0f19;
-    }
-    .fb-loading-icon { width: 48px; height: 48px; }
-    .fb-loading-icon circle { stroke: #4f46e5; animation: fb-spin 1s linear infinite; transform-origin: center; }
-    @keyframes fb-spin { to { stroke-dashoffset: -200; } }
-    .fb-loading-text { color: #a0aec0; font-size: .9rem; }
-    .fb-progress-wrap { width: 220px; height: 4px; background: rgba(255,255,255,.1); border-radius: 2px; overflow: hidden; }
-    .fb-progress-bar  { height: 100%; background: linear-gradient(90deg,#4f46e5,#7c3aed); border-radius: 2px; transition: width .25s ease; }
-
-    /* Stage (where the book lives) */
-    .fb-stage {
-        flex: 1; display: flex; align-items: center; justify-content: center;
-        width: 100%; position: relative; overflow: hidden;
-        perspective: 2000px;
-        animation: fbStageIn .3s cubic-bezier(.16,1,.3,1);
-    }
-    @keyframes fbStageIn {
-        from { opacity: 0; transform: scale(.96); }
-        to   { opacity: 1; transform: scale(1); }
-    }
-
-    /* Navigation arrows */
-    .fb-arrow {
-        position: absolute; top: 50%; transform: translateY(-50%);
-        z-index: 20; background: rgba(255,255,255,.08);
-        border: 1px solid rgba(255,255,255,.15); color: #fff;
-        width: 44px; height: 44px; border-radius: 50%;
-        display: flex; align-items: center; justify-content: center;
-        cursor: pointer;
-        transition: background .2s cubic-bezier(.2,.8,.2,1),
-                    transform .2s cubic-bezier(.2,.8,.2,1),
-                    border-color .2s, box-shadow .2s;
-        font-size: 1.1rem;
-        backdrop-filter: blur(8px);
-        -webkit-backdrop-filter: blur(8px);
-    }
-    .fb-arrow:hover {
-        background: rgba(79,70,229,.85);
-        border-color: #6366f1;
-        transform: translateY(-50%) scale(1.1);
-        box-shadow: 0 4px 18px rgba(79,70,229,.45);
-    }
-    .fb-arrow:active {
-        transform: translateY(-50%) scale(.95);
-    }
-    .fb-arrow-left  { left: 1rem; }
-    .fb-arrow-right { right: 1rem; }
-
-    /* Bottom controls */
-    .fb-controls {
-        display: flex; align-items: center; gap: .75rem; flex-shrink: 0;
-        padding: .65rem 1.5rem;
-        background: rgba(255,255,255,.04);
-        border-top: 1px solid rgba(255,255,255,.08);
-        width: 100%;
-        justify-content: center;
-        backdrop-filter: blur(10px);
-        -webkit-backdrop-filter: blur(10px);
-    }
-    .fb-page-pill {
-        background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.12);
-        color: #e2e8f0; font-size: .85rem; border-radius: 20px;
-        padding: .3rem 1rem; min-width: 100px; text-align: center;
-        transition: all .2s ease;
-    }
-    .fb-zoom-label { color: #718096; font-size: .8rem; }
-
-    /* Thumbnail strip */
-    .fb-thumbs-bar {
-        background: rgba(0,0,0,.35); border-top: 1px solid rgba(255,255,255,.06);
-        padding: .5rem .75rem; width: 100%; flex-shrink: 0; overflow: hidden;
-    }
-    .fb-thumbs {
-        display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px;
-        scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.15) transparent;
-    }
-    .fb-thumbs::-webkit-scrollbar { height: 4px; }
-    .fb-thumbs::-webkit-scrollbar-thumb { background: rgba(255,255,255,.15); border-radius: 2px; }
-    .fb-thumb-item {
-        flex-shrink: 0; width: 52px; cursor: pointer;
-        opacity: .45; border-radius: 4px; overflow: hidden;
-        border: 2px solid transparent;
-        transition: opacity .2s ease, transform .2s cubic-bezier(.2,.8,.2,1), border-color .2s ease, box-shadow .2s ease;
-    }
-    .fb-thumb-item:hover {
-        opacity: .85;
-        transform: translateY(-2px) scale(1.08);
-        box-shadow: 0 4px 12px rgba(0,0,0,.4);
-    }
-    .fb-thumb-item.fb-thumb-active {
-        opacity: 1;
-        border-color: #4f46e5;
-        transform: translateY(-2px) scale(1.05);
-        box-shadow: 0 0 12px rgba(79,70,229,.5);
-    }
-    .fb-thumb-item canvas { display: block; width: 100%; height: auto; }
-
-    /* Page elements passed to StPageFlip */
-    .fb-page {
-        background: #fff; overflow: hidden;
-        display: flex; align-items: center; justify-content: center;
-        box-shadow: 0 15px 40px rgba(0,0,0,.4);
-    }
-    .fb-page canvas { display: block; width: 100%; height: 100%; object-fit: contain; }
-    /* Hard cover pages */
-    .fb-page.fb-cover {
-        background: linear-gradient(135deg, #1e293b 0%, #0f172a 100%);
-    }
-    .fb-page.fb-cover canvas { opacity: .94; }
-
-    /* Book container wrapper (zoom) */
-    #fbBookWrap {
-        transform-origin: center center;
-        transition: transform .25s cubic-bezier(.2,.8,.2,1);
-    }
-
-    /* StPageFlip shadow tweak */
-    .stf__parent { perspective: 2000px !important; }
-
-    /* Single page 3D container & layers */
-    #fbSinglePage {
-        position: relative;
-        overflow: hidden;
-        box-shadow: 0 25px 65px rgba(0,0,0,.7), 0 0 30px rgba(0,0,0,.35);
-        border-radius: 6px;
-        background: #fff;
-        perspective: 1600px;
-        transform-style: preserve-3d;
-    }
-    .fb-single-layer {
-        position: absolute;
-        inset: 0;
-        width: 100%;
-        height: 100%;
-        backface-visibility: hidden;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        background: #fff;
-        overflow: hidden;
-    }
-    .fb-single-layer canvas {
-        display: block;
-        width: 100%;
-        height: 100%;
-        object-fit: contain;
-    }
-
-    /* Toolbar toggle button */
-    .tool-btn-flipbook {
-        width: auto; padding: 0 .75rem; gap: .4rem;
-        font-size: .8rem; font-weight: 600; white-space: nowrap;
-    }
-    @media (max-width: 640px) {
-        .tool-btn-flipbook { width: 30px; padding: 0; gap: 0; font-size: 0; }
-    }
-
-    /* Flipbook overlay responsive */
-    @media (max-width: 640px) {
-        .fb-top        { padding: .45rem .75rem; }
-        .fb-top-title  { font-size: .82rem; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-        .fb-icon-btn   { padding: .28rem .5rem; font-size: .75rem; gap: .25rem; }
-        .fb-controls   { padding: .5rem .75rem; gap: .5rem; flex-wrap: wrap; justify-content: center; }
-        /* Hide side arrows on mobile — use bottom prev/next controls instead */
-        .fb-arrow      { display: none; }
-        .fb-page-pill  { min-width: 80px; font-size: .78rem; padding: .25rem .75rem; }
-        /* Keep only PDF View + Close in top bar on mobile */
-        #fbZoomOut, #fbZoomIn, .fb-zoom-label,
-        #fbSoundBtn, #fbLayoutBtn { display: none; }
-    }
-    </style>
+    <link rel="stylesheet" href="<?= e($assetBase) ?>/<?= asset('assets/css/viewer.css') ?>">
+    <?php if ($flipbookEnabled): ?>
+    <link rel="stylesheet" href="<?= e($assetBase) ?>/<?= asset('assets/css/flipbook.css') ?>">
+    <?php endif; ?>
 </head>
-<body class="viewer-theme-<?= e($prefs['theme']) ?>" id="viewerBody">
+<body class="vw viewer-theme-<?= e($prefs['theme']) ?><?= $hasHeader ? ' has-header' : '' ?><?= $hasFooter ? ' has-footer' : '' ?>" id="viewerBody">
+<a class="vw-skip" href="#canvasScroll">Skip to document</a>
 
 <!-- ================================================================
-     VIEWER HEADER
+     VIEWER HEADER  (colours / logo / titles from Header & Footer Manager)
 ================================================================ -->
-<?php if ($prefs['show_header']): ?>
-<header class="viewer-header" style="background:<?= e($prefs['header_bg']) ?>;color:<?= e($prefs['header_color']) ?>">
-    <div class="viewer-header-left">
+<?php if ($hasHeader): ?>
+<header class="vw-header" style="background:<?= e($prefs['header_bg']) ?>;color:<?= e($prefs['header_color']) ?>">
+    <div class="vw-brand">
         <?php if ($prefs['header_logo']): ?>
-        <img src="<?= e($prefs['header_logo']) ?>" alt="Logo" class="header-logo">
+        <img src="<?= e($prefs['header_logo']) ?>" alt="Logo" class="vw-logo">
         <?php else: ?>
-        <div class="header-logo-placeholder">
-            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" width="24" height="24">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 21h10a2 2 0 002-2V9.414a1 1 0 00-.293-.707l-5.414-5.414A1 1 0 0012.586 3H7a2 2 0 00-2 2v14a2 2 0 002 2z"/>
-            </svg>
-        </div>
+        <div class="vw-logo-mark" aria-hidden="true"><?= $ico('doc', 20) ?></div>
         <?php endif; ?>
-        <div class="header-titles">
-            <h1 class="header-title"><?= e($prefs['header_title']) ?></h1>
+        <div class="vw-titles">
+            <h1 class="vw-title" title="<?= e($prefs['header_title']) ?>"><?= e($prefs['header_title']) ?></h1>
             <?php if ($prefs['header_subtitle']): ?>
-            <p class="header-subtitle"><?= e($prefs['header_subtitle']) ?></p>
+            <p class="vw-subtitle"><?= e($prefs['header_subtitle']) ?></p>
             <?php endif; ?>
         </div>
     </div>
 
-    <div class="viewer-header-right">
+    <?php if ($prefs['show_file_info']): ?>
+    <div class="vw-meta" aria-label="Document details">
+        <span class="vw-chip"><?= $ico('doc', 14) ?><span data-page-count>— pages</span></span>
+        <span class="vw-chip"><?= $ico('disk', 14) ?><span><?= e($fileSizeHuman) ?></span></span>
+    </div>
+    <?php endif; ?>
+
+    <div class="vw-actions">
+        <?php if ($prefs['show_share_btn']): ?>
+        <button type="button" class="vw-hbtn" id="shareBtn" title="Share this document" aria-label="Share" aria-haspopup="dialog" aria-expanded="false" aria-controls="sharePanel">
+            <?= $ico('share') ?><span class="vw-hbtn-label">Share</span>
+        </button>
+        <?php endif; ?>
+        <?php if ($prefs['show_download']): ?>
+        <a class="vw-hbtn vw-hide-sm" href="<?= e($pdfUrl . '&download=1') ?>" download="<?= e($pdf['title']) ?>.pdf" title="Download PDF" aria-label="Download">
+            <?= $ico('download') ?><span class="vw-hbtn-label">Download</span>
+        </a>
+        <?php endif; ?>
+        <?php if ($isLoggedIn): ?>
+        <a class="vw-hbtn vw-hbtn-ghost vw-hide-sm" href="<?= e($assetBase) ?>/admin/pdfs.php?action=edit&amp;id=<?= (int)$pdf['id'] ?>" title="Edit in admin" aria-label="Edit">
+            <?= $ico('edit') ?><span class="vw-hbtn-label">Edit</span>
+        </a>
+        <?php endif; ?>
+        <?php if ($flipbookEnabled): ?>
+        <button type="button" class="vw-cta" id="flipbookToggle" title="Read as a flipbook" onclick="openFlipbook()">
+            <?= $ico('book') ?><span>Flipbook</span>
+        </button>
+        <?php endif; ?>
+        <?php if ($prefs['show_download'] || $isLoggedIn || $prefs['show_file_info']): ?>
+        <button type="button" class="vw-hbtn vw-icon-only vw-show-sm" id="headerMoreBtn" title="More" aria-label="More options" aria-haspopup="menu" aria-expanded="false" aria-controls="headerMenu">
+            <?= $ico('dots-v') ?>
+        </button>
+        <?php endif; ?>
+    </div>
+
+    <?php if ($prefs['show_download'] || $isLoggedIn || $prefs['show_file_info']): ?>
+    <div class="vw-pop vw-menu" id="headerMenu" role="menu" aria-label="More options" hidden>
         <?php if ($prefs['show_file_info']): ?>
-        <div class="file-info">
-            <span class="file-info-item">
-                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" width="14" height="14"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
-                <span id="pdfPageCount">— pages</span>
-            </span>
-            <span class="file-info-item">
-                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" width="14" height="14"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 7v10c0 2.21 3.582 4 8 4s8-1.79 8-4V7M4 7c0 2.21 3.582 4 8 4s8-1.79 8-4M4 7c0-2.21 3.582-4 8-4s8 1.79 8 4"/></svg>
-                <?= e($fileSizeHuman) ?>
-            </span>
+        <div class="vw-menu-info">
+            <span><?= $ico('doc', 14) ?><span data-page-count>— pages</span></span>
+            <span><?= $ico('disk', 14) ?><?= e($fileSizeHuman) ?></span>
         </div>
         <?php endif; ?>
-
-        <div class="header-actions">
-            <?php if ($prefs['show_share_btn']): ?>
-            <button class="viewer-btn" id="shareBtn" title="Share" onclick="toggleSharePanel()">
-                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" width="18" height="18">
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8.684 13.342C8.886 12.938 9 12.482 9 12c0-.482-.114-.938-.316-1.342m0 2.684a3 3 0 110-2.684m0 2.684l6.632 3.316m-6.632-6l6.632-3.316m0 0a3 3 0 105.367-2.684 3 3 0 00-5.367 2.684zm0 9.316a3 3 0 105.368 2.684 3 3 0 00-5.368-2.684z"/>
-                </svg>
-                Share
-            </button>
-            <?php endif; ?>
-            <?php if ($prefs['show_download']): ?>
-            <a class="viewer-btn" href="<?= e($pdfUrl . '&download=1') ?>" download="<?= e($pdf['title']) ?>.pdf" title="Download">
-                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" width="18" height="18">
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/>
-                </svg>
-                Download
-            </a>
-            <?php endif; ?>
-            <?php if ($auth->isLoggedIn()): ?>
-            <a class="viewer-btn" href="../admin/pdfs.php?action=edit&id=<?= $pdf['id'] ?>" title="Edit">
-                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" width="18" height="18">
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/>
-                </svg>
-                Edit
-            </a>
-            <?php endif; ?>
-        </div>
+        <?php if ($prefs['show_download']): ?>
+        <a class="vw-menu-item" role="menuitem" href="<?= e($pdfUrl . '&download=1') ?>" download="<?= e($pdf['title']) ?>.pdf"><?= $ico('download') ?>Download PDF</a>
+        <?php endif; ?>
+        <?php if ($isLoggedIn): ?>
+        <a class="vw-menu-item" role="menuitem" href="<?= e($assetBase) ?>/admin/pdfs.php?action=edit&amp;id=<?= (int)$pdf['id'] ?>"><?= $ico('edit') ?>Edit document</a>
+        <?php endif; ?>
     </div>
+    <?php endif; ?>
+
+    <?php if ($prefs['show_share_btn']): ?>
+    <!-- Share popover -->
+    <div class="vw-pop vw-share" id="sharePanel" role="dialog" aria-labelledby="shareHeading" hidden>
+        <div class="vw-share-head">
+            <div>
+                <h2 id="shareHeading">Share document</h2>
+                <p><?= e($pdf['title']) ?></p>
+            </div>
+            <button type="button" class="vw-icon-btn" data-close-pop aria-label="Close share panel" title="Close"><?= $ico('close', 16) ?></button>
+        </div>
+        <label class="vw-field-label" for="shareUrl">Link</label>
+        <div class="vw-copy">
+            <?= $ico('link', 16) ?>
+            <input type="text" id="shareUrl" value="<?= e($shareUrl) ?>" readonly spellcheck="false">
+            <button type="button" class="vw-btn-primary" id="copyShareBtn" aria-live="polite">
+                <span class="vw-copy-ico"><?= $ico('copy', 15) ?></span><span class="vw-done-ico"><?= $ico('check', 15) ?></span>
+                <span class="vw-copy-label">Copy</span>
+            </button>
+        </div>
+        <div class="vw-social" role="list">
+            <?php foreach ($shareLinks as [$net, $label, $href]): ?>
+            <a role="listitem" class="vw-social-btn vw-net-<?= e($net) ?>" href="<?= e($href) ?>"<?= $net !== 'email' ? ' target="_blank" rel="noopener noreferrer"' : '' ?> aria-label="Share via <?= e($label) ?>">
+                <span class="vw-social-ico"><?php
+                    if ($net === 'email') echo $ico('mail');
+                    elseif ($net === 'whatsapp') echo $ico('chat');
+                    else echo $brandIco($net);
+                ?></span>
+                <span class="vw-social-label"><?= e($label) ?></span>
+            </a>
+            <?php endforeach; ?>
+        </div>
+        <button type="button" class="vw-btn-ghost" id="nativeShareBtn" hidden><?= $ico('more-share', 16) ?>More sharing options</button>
+    </div>
+    <?php endif; ?>
 </header>
 <?php endif; ?>
 
-<!-- Share Panel -->
-<div class="share-panel" id="sharePanel">
-    <div class="share-panel-inner">
-        <h4>Share this document</h4>
-        <div class="share-url-row">
-            <input type="text" id="shareUrl" value="<?= e($shareUrl) ?>" readonly onclick="this.select()">
-            <button onclick="copyShareUrl()" class="viewer-btn-sm">Copy</button>
-        </div>
-        <div class="share-social">
-            <a href="https://twitter.com/intent/tweet?url=<?= urlencode($shareUrl) ?>&text=<?= urlencode($pdf['title']) ?>" target="_blank" class="share-social-btn twitter">Twitter / X</a>
-            <a href="https://www.linkedin.com/sharing/share-offsite/?url=<?= urlencode($shareUrl) ?>" target="_blank" class="share-social-btn linkedin">LinkedIn</a>
-            <a href="mailto:?subject=<?= urlencode($pdf['title']) ?>&body=<?= urlencode($shareUrl) ?>" class="share-social-btn email">Email</a>
-        </div>
-    </div>
-</div>
-
 <!-- ================================================================
-     VIEWER TOOLBAR
+     TOOLBAR  (desktop: bar under the header; phones: floating bottom dock)
 ================================================================ -->
-<div class="viewer-toolbar" id="viewerToolbar">
-    <div class="toolbar-group">
-        <button class="tool-btn" id="prevPage" title="Previous page (Left arrow)">
-            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" width="18" height="18"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"/></svg>
+<div class="vw-toolbar" id="viewerToolbar" role="toolbar" aria-label="Document tools">
+    <div class="tb-group tb-left">
+        <button type="button" class="tb-btn" id="thumbnailToggle" data-action="thumbs" title="Page thumbnails (T)" aria-label="Toggle page thumbnails" aria-pressed="false" aria-controls="thumbnailSidebar">
+            <?= $ico('sidebar') ?>
         </button>
-        <div class="page-input-group">
-            <input type="number" id="pageNum" min="1" value="1" aria-label="Current page">
-            <span class="page-sep">/</span>
-            <span id="pageCount">—</span>
+        <span class="tb-sep tb-hide-sm" aria-hidden="true"></span>
+        <button type="button" class="tb-btn" id="prevPage" title="Previous page (←)" aria-label="Previous page"><?= $ico('prev') ?></button>
+        <div class="tb-page">
+            <input type="text" id="pageNum" value="1" inputmode="numeric" autocomplete="off" aria-label="Page number" enterkeyhint="go">
+            <span class="tb-page-total"><span class="tb-of">of</span> <span id="pageCount">—</span></span>
         </div>
-        <button class="tool-btn" id="nextPage" title="Next page (Right arrow)">
-            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" width="18" height="18"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/></svg>
-        </button>
+        <button type="button" class="tb-btn" id="nextPage" title="Next page (→)" aria-label="Next page"><?= $ico('next') ?></button>
     </div>
 
-    <div class="toolbar-group">
-        <button class="tool-btn" id="zoomOut" title="Zoom out (-)">
-            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" width="18" height="18"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0zM13 10H7"/></svg>
-        </button>
-        <select id="zoomSelect" class="zoom-select">
-            <option value="auto">Auto</option>
-            <option value="page-fit">Fit Page</option>
-            <option value="page-width" selected>Fit Width</option>
-            <option value="0.5">50%</option>
-            <option value="0.75">75%</option>
-            <option value="1">100%</option>
-            <option value="1.25">125%</option>
-            <option value="1.5">150%</option>
-            <option value="2">200%</option>
-            <option value="3">300%</option>
-        </select>
-        <button class="tool-btn" id="zoomIn" title="Zoom in (+)">
-            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" width="18" height="18"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0zM10 7v3m0 0v3m0-3h3m-3 0H7"/></svg>
-        </button>
+    <div class="tb-group tb-center tb-hide-sm">
+        <button type="button" class="tb-btn" id="zoomOut" data-action="zoom-out" title="Zoom out (−)" aria-label="Zoom out"><?= $ico('minus') ?></button>
+        <div class="tb-select">
+            <select id="zoomSelect" aria-label="Zoom level">
+                <option value="auto" selected>Automatic</option>
+                <option value="page-width">Fit width</option>
+                <option value="page-fit">Fit page</option>
+                <option value="0.5">50%</option>
+                <option value="0.75">75%</option>
+                <option value="1">100%</option>
+                <option value="1.25">125%</option>
+                <option value="1.5">150%</option>
+                <option value="2">200%</option>
+                <option value="3">300%</option>
+                <option value="4">400%</option>
+            </select>
+            <?= $ico('down', 14) ?>
+        </div>
+        <button type="button" class="tb-btn" id="zoomIn" data-action="zoom-in" title="Zoom in (+)" aria-label="Zoom in"><?= $ico('plus') ?></button>
+        <span class="tb-sep" aria-hidden="true"></span>
+        <button type="button" class="tb-btn" data-action="fit-width" data-fit="page-width" title="Fit to width" aria-label="Fit to width" aria-pressed="false"><?= $ico('fit-width') ?></button>
+        <button type="button" class="tb-btn" data-action="fit-page" data-fit="page-fit" title="Fit whole page" aria-label="Fit whole page" aria-pressed="false"><?= $ico('fit-page') ?></button>
     </div>
 
-    <div class="toolbar-group">
-        <button class="tool-btn" id="searchToggle" title="Search (Ctrl+F)">
-            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" width="18" height="18"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
+    <div class="tb-group tb-right">
+        <button type="button" class="tb-btn tb-hide-sm" id="rotateBtn" data-action="rotate" title="Rotate clockwise (R)" aria-label="Rotate clockwise"><?= $ico('rotate') ?></button>
+        <button type="button" class="tb-btn tb-hide-sm" id="fullscreenBtn" data-action="fullscreen" title="Fullscreen (F)" aria-label="Toggle fullscreen" aria-pressed="false">
+            <span class="ico-enter"><?= $ico('expand') ?></span><span class="ico-exit"><?= $ico('collapse') ?></span>
         </button>
-        <button class="tool-btn" id="rotateBtn" title="Rotate">
-            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" width="18" height="18"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
-        </button>
-        <button class="tool-btn" id="fullscreenBtn" title="Fullscreen (F)">
-            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" width="18" height="18"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 8V4m0 0h4M4 4l5 5m11-1V4m0 0h-4m4 0l-5 5M4 16v4m0 0h4m-4 0l5-5m11 5l-5-5m5 5v-4m0 4h-4"/></svg>
-        </button>
-        <?php if ($flipbookEnabled): ?>
-        <button class="tool-btn tool-btn-flipbook" id="flipbookToggle" title="Flipbook mode" onclick="openFlipbook()">
-            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" width="18" height="18"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.746 0 3.332.477 4.5 1.253v13C19.832 18.477 18.246 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"/></svg>
-            Flipbook
+        <span class="tb-sep tb-hide-sm" aria-hidden="true"></span>
+        <button type="button" class="tb-btn" id="searchToggle" data-action="search" title="Find in document (Ctrl+F)" aria-label="Find in document" aria-expanded="false" aria-controls="searchBar"><?= $ico('search') ?></button>
+        <?php if ($flipbookEnabled && !$hasHeader): ?>
+        <button type="button" class="vw-cta vw-cta-sm" id="flipbookToggle" title="Read as a flipbook" onclick="openFlipbook()">
+            <?= $ico('book') ?><span>Flipbook</span>
         </button>
         <?php endif; ?>
-        <button class="tool-btn tool-btn-active" id="thumbnailToggle" title="Thumbnails">
-            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" width="18" height="18"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2V6zm10 0a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2V6zM4 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2v-2zm10 0a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2v-2z"/></svg>
-        </button>
+        <button type="button" class="tb-btn tb-show-sm" id="toolsMoreBtn" title="More tools" aria-label="More tools" aria-haspopup="menu" aria-expanded="false" aria-controls="toolsMenu"><?= $ico('dots-h') ?></button>
     </div>
 
-    <div class="toolbar-loading" id="toolbarLoading">
-        <div class="spinner"></div>
-        <span id="loadingText">Loading…</span>
+    <!-- Compact tools sheet (phones) -->
+    <div class="vw-pop vw-tools" id="toolsMenu" role="menu" aria-label="View options" hidden>
+        <div class="vw-tools-zoom">
+            <button type="button" class="tb-btn" data-action="zoom-out" data-keep aria-label="Zoom out"><?= $ico('minus') ?></button>
+            <span id="zoomLabel" aria-live="polite">Fit width</span>
+            <button type="button" class="tb-btn" data-action="zoom-in" data-keep aria-label="Zoom in"><?= $ico('plus') ?></button>
+        </div>
+        <button type="button" class="vw-menu-item" role="menuitem" data-action="fit-width" data-fit="page-width"><?= $ico('fit-width') ?>Fit to width</button>
+        <button type="button" class="vw-menu-item" role="menuitem" data-action="fit-page" data-fit="page-fit"><?= $ico('fit-page') ?>Fit whole page</button>
+        <button type="button" class="vw-menu-item" role="menuitem" data-action="rotate" data-keep><?= $ico('rotate') ?>Rotate page</button>
+        <button type="button" class="vw-menu-item vw-fs-item" role="menuitem" data-action="fullscreen"><?= $ico('expand') ?>Fullscreen</button>
     </div>
-</div>
-
-<!-- Search Bar -->
-<div class="search-bar" id="searchBar" style="display:none">
-    <input type="text" id="searchInput" placeholder="Search in document…" autocomplete="off">
-    <button id="searchPrev" class="viewer-btn-sm">&larr;</button>
-    <button id="searchNext" class="viewer-btn-sm">&rarr;</button>
-    <span id="searchMatches" class="text-muted" style="font-size:.8rem;margin:0 .5rem"></span>
-    <button id="searchClose" class="viewer-btn-sm">✕</button>
 </div>
 
 <!-- ================================================================
      MAIN VIEWER LAYOUT
 ================================================================ -->
-<div class="viewer-layout" id="viewerLayout">
-    <!-- Thumbnail sidebar -->
-    <aside class="viewer-thumbnails" id="thumbnailSidebar">
-        <div id="thumbnailList"></div>
+<div class="vw-layout" id="viewerLayout">
+    <div class="thumb-backdrop" id="thumbBackdrop" aria-hidden="true"></div>
+    <aside class="vw-thumbs" id="thumbnailSidebar" aria-label="Page thumbnails">
+        <div class="vw-thumbs-head">
+            <span>Pages</span>
+            <span class="vw-thumbs-count" id="thumbCount">—</span>
+        </div>
+        <div class="vw-thumb-list" id="thumbnailList"></div>
     </aside>
 
-    <!-- Canvas area -->
-    <main class="viewer-canvas-area" id="canvasArea">
-        <div class="canvas-scroll" id="canvasScroll">
+    <main class="vw-main" id="canvasArea">
+        <div class="vw-readbar" aria-hidden="true"><div id="readProgress"></div></div>
+        <div class="vw-loadbar" id="loadBar" aria-hidden="true"><div id="loadBarFill"></div></div>
+
+        <!-- Find in document -->
+        <div class="vw-search" id="searchBar" role="search" hidden>
+            <?= $ico('search', 16) ?>
+            <input type="search" id="searchInput" placeholder="Find in document" autocomplete="off" spellcheck="false" aria-label="Find in document" enterkeyhint="search">
+            <span class="vw-search-count" id="searchMatches" aria-live="polite"></span>
+            <span class="tb-sep" aria-hidden="true"></span>
+            <button type="button" class="tb-btn tb-btn-sm" id="searchPrev" title="Previous match (Shift+Enter)" aria-label="Previous match" disabled><?= $ico('up', 16) ?></button>
+            <button type="button" class="tb-btn tb-btn-sm" id="searchNext" title="Next match (Enter)" aria-label="Next match" disabled><?= $ico('down', 16) ?></button>
+            <button type="button" class="tb-btn tb-btn-sm" id="searchClose" title="Close (Esc)" aria-label="Close search"><?= $ico('close', 16) ?></button>
+        </div>
+
+        <div class="canvas-scroll" id="canvasScroll" tabindex="-1">
             <div id="pdfContainer"></div>
+        </div>
+
+        <div class="vw-page-badge" id="pageBadge" aria-hidden="true"></div>
+        <div class="vw-loading" id="toolbarLoading" role="status" aria-live="polite">
+            <div class="vw-loading-doc" aria-hidden="true"><?= $ico('doc', 26) ?></div>
+            <span id="loadingText">Loading document…</span>
         </div>
     </main>
 </div>
@@ -606,106 +502,175 @@ $fileSizeHuman = $pdfManager->humanFileSize($pdf['file_size']);
 <!-- ================================================================
      VIEWER FOOTER
 ================================================================ -->
-<?php if ($prefs['show_footer']): ?>
-<footer class="viewer-footer" style="background:<?= e($prefs['footer_bg']) ?>;color:<?= e($prefs['footer_color']) ?>">
-    <div class="viewer-footer-left">
+<?php if ($hasFooter): ?>
+<footer class="vw-footer" style="background:<?= e($prefs['footer_bg']) ?>;color:<?= e($prefs['footer_color']) ?>">
+    <div class="vw-footer-left">
         <?php
         $footerText = $prefs['footer_text'];
         // Render "Powered by PDF Viewer" as a clickable link
         $footerHtml = e($footerText);
         $footerHtml = preg_replace(
             '/Powered by PDF Viewer/i',
-            'Powered by <a href="https://github.com/senthilnasa/pdf-viewer" target="_blank" rel="noopener" style="color:inherit;opacity:.75;text-decoration:underline;text-underline-offset:2px">PDF Viewer</a>',
+            'Powered by <a href="https://github.com/senthilnasa/pdf-viewer" target="_blank" rel="noopener">PDF Viewer</a>',
             $footerHtml
         );
         echo $footerHtml;
         ?>
     </div>
-    <div class="viewer-footer-center">
+    <div class="vw-footer-center">
         <?php if ($prefs['show_page_num']): ?>
         <span id="footerPage">Page 1 of —</span>
         <?php endif; ?>
     </div>
-    <div class="viewer-footer-right">
-        <a href="<?= e($config['base_url']) ?>/" style="color:inherit;text-decoration:none;opacity:.6;font-size:.8rem"><?= e($siteName) ?></a>
+    <div class="vw-footer-right">
+        <a href="<?= e($config['base_url']) ?>/"><?= e($siteName) ?></a>
     </div>
 </footer>
 <?php endif; ?>
 
 <!-- ================================================================
-     FLIPBOOK OVERLAY
+     FLIPBOOK (assets/js/flipbook.js + assets/css/flipbook.css)
 ================================================================ -->
-<div class="fb-overlay fb-hidden" id="fbOverlay">
+<?php if ($flipbookEnabled): ?>
+<!-- Floating flipbook launcher (phones: the toolbar button scrolls out of view) -->
+<button type="button" class="fb-fab" onclick="openFlipbook()" aria-label="Open flipbook">
+    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" width="20" height="20"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.746 0 3.332.477 4.5 1.253v13C19.832 18.477 18.246 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"/></svg>
+    <span>Flipbook</span>
+</button>
+<div class="fb-overlay fb-hidden fb-theme-ambient" id="fbOverlay" role="dialog" aria-modal="true" aria-label="Flipbook: <?= e($prefs['header_title']) ?>">
+    <div class="fb-backdrop" aria-hidden="true"></div>
+    <div class="fb-readbar" aria-hidden="true"><div id="fbReadBar"></div></div>
 
     <!-- Top bar -->
-    <div class="fb-top">
-        <span class="fb-top-title"><?= e($prefs['header_title']) ?></span>
-        <div class="fb-top-actions">
-            <!-- Zoom out -->
-            <button class="fb-icon-btn" id="fbZoomOut" title="Zoom out">
-                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" width="15" height="15"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0zM13 10H7"/></svg>
+    <header class="fb-top">
+        <div class="fb-brand">
+            <div class="fb-brand-icon" aria-hidden="true">
+                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" width="18" height="18"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.746 0 3.332.477 4.5 1.253v13C19.832 18.477 18.246 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"/></svg>
+            </div>
+            <div class="fb-brand-text">
+                <div class="fb-title"><?= e($prefs['header_title']) ?></div>
+                <div class="fb-sub" id="fbSub">Opening…</div>
+            </div>
+        </div>
+        <div class="fb-actions">
+            <button type="button" class="fb-btn fb-hide-sm" id="fbZoomOut" title="Zoom out (−)" aria-label="Zoom out">
+                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0zM13 10H7"/></svg>
             </button>
-            <span class="fb-zoom-label" id="fbZoomLabel">100%</span>
-            <!-- Zoom in -->
-            <button class="fb-icon-btn" id="fbZoomIn" title="Zoom in">
-                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" width="15" height="15"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0zM10 7v3m0 0v3m0-3h3m-3 0H7"/></svg>
+            <span class="fb-zoom-label fb-hide-sm" id="fbZoomLabel">100%</span>
+            <button type="button" class="fb-btn fb-hide-sm" id="fbZoomIn" title="Zoom in (+)" aria-label="Zoom in">
+                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0zM10 7v3m0 0v3m0-3h3m-3 0H7"/></svg>
             </button>
-            <!-- Sound toggle -->
-            <button class="fb-icon-btn fb-active" id="fbSoundBtn" title="Toggle sound">
-                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" width="15" height="15"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.536 8.464a5 5 0 010 7.072M12 6v12m-3.536-9.536a5 5 0 000 7.072M7 10l5-5 5 5M7 14l5 5 5-5"/></svg>
-                Sound
+            <span class="fb-sep fb-hide-sm"></span>
+            <button type="button" class="fb-btn fb-hide-sm" id="fbLayoutBtn" title="Switch layout">
+                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 5h7v14H4a1 1 0 01-1-1V6a1 1 0 011-1zm9 0h7a1 1 0 011 1v12a1 1 0 01-1 1h-7V5z"/></svg>
+                <span class="fb-lbl">Two pages</span>
             </button>
-            <!-- Single / double page -->
-            <button class="fb-icon-btn" id="fbLayoutBtn" title="Toggle single/double page">
-                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" width="15" height="15"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2"/></svg>
-                <span class="fb-layout-label">Double</span>
+            <button type="button" class="fb-btn" id="fbThemeBtn" title="Backdrop" aria-label="Choose backdrop">
+                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 21a4 4 0 01-4-4V5a2 2 0 012-2h4a2 2 0 012 2v12a4 4 0 01-4 4zm0 0h12a2 2 0 002-2v-4a2 2 0 00-2-2h-2.343M11 7.343l1.657-1.657a2 2 0 012.828 0l2.829 2.829a2 2 0 010 2.828l-8.486 8.485M7 17h.01"/></svg>
             </button>
-            <!-- Switch to PDF Viewer -->
-            <button class="fb-icon-btn" onclick="closeFlipbook()" title="Switch to standard PDF viewer">
-                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" width="15" height="15"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
-                PDF View
+            <button type="button" class="fb-btn fb-hide-xs" id="fbSoundBtn" title="Page-turn sound (S)" aria-label="Toggle sound">
+                <svg class="fb-ico-on" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.536 8.464a5 5 0 010 7.072m2.828-9.9a9 9 0 010 12.728M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z"/></svg>
+                <svg class="fb-ico-off" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" style="display:none"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 14l2-2m0 0l2-2m-2 2l-2-2m2 2l2 2"/></svg>
             </button>
-            <!-- Close -->
-            <button class="fb-icon-btn" onclick="closeFlipbook()" title="Close flipbook">
-                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" width="15" height="15"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
+            <button type="button" class="fb-btn" id="fbFullBtn" title="Fullscreen (F)" aria-label="Fullscreen" aria-pressed="false">
+                <svg class="fb-ico-exit" style="display:none" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 4v5H4m11-5v5h5M9 20v-5H4m11 5v-5h5"/></svg>
+                <svg class="fb-ico-enter" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 8V4m0 0h4M4 4l5 5m11-1V4m0 0h-4m4 0l-5 5M4 16v4m0 0h4m-4 0l5-5m11 5l-5-5m5 5v-4m0 4h-4"/></svg>
+            </button>
+            <button type="button" class="fb-btn fb-hide-sm" id="fbHelpBtn" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">
+                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8.228 9c.549-1.165 2.03-2 3.772-2 2.21 0 4 1.343 4 3 0 1.4-1.278 2.575-3.006 2.907-.542.104-.994.54-.994 1.093m0 3h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+            </button>
+            <span class="fb-sep fb-hide-sm"></span>
+            <button type="button" class="fb-btn fb-hide-sm" id="fbToPdf" title="Back to the standard PDF viewer">
+                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
+                <span class="fb-lbl">PDF view</span>
+            </button>
+            <button type="button" class="fb-btn fb-btn-primary" id="fbClose" title="Close flipbook (Esc)" aria-label="Close flipbook">
+                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M6 18L18 6M6 6l12 12"/></svg>
             </button>
         </div>
-    </div>
+    </header>
 
-    <!-- Loading overlay -->
-    <div class="fb-loading" id="fbLoading">
-        <svg class="fb-loading-icon" viewBox="0 0 48 48">
-            <circle cx="24" cy="24" r="20" fill="none" stroke-width="4"
-                stroke-dasharray="100 30" stroke-linecap="round"/>
-        </svg>
-        <div class="fb-loading-text" id="fbLoadingText">Preparing flipbook…</div>
-        <div class="fb-progress-wrap"><div class="fb-progress-bar" id="fbProgressBar" style="width:0%"></div></div>
+    <!-- Popovers -->
+    <div class="fb-pop" id="fbThemePop" role="menu" aria-label="Backdrop">
+        <h4>Backdrop</h4>
+        <div class="fb-themes">
+            <button type="button" class="fb-theme-opt" data-theme="ambient"><i class="fb-swatch-ambient"></i><b>Ambient</b></button>
+            <button type="button" class="fb-theme-opt" data-theme="midnight"><i class="fb-swatch-midnight"></i><b>Midnight</b></button>
+            <button type="button" class="fb-theme-opt" data-theme="studio"><i class="fb-swatch-studio"></i><b>Studio</b></button>
+            <button type="button" class="fb-theme-opt" data-theme="walnut"><i class="fb-swatch-walnut"></i><b>Walnut desk</b></button>
+        </div>
+    </div>
+    <div class="fb-pop" id="fbHelpPop" role="dialog" aria-label="Keyboard shortcuts">
+        <h4>Keyboard shortcuts</h4>
+        <div class="fb-keys">
+            <span><kbd>←</kbd> <kbd>→</kbd></span><span>Turn pages (also Space, PgUp/PgDn)</span>
+            <span><kbd>Home</kbd> <kbd>End</kbd></span><span>First / last page</span>
+            <span><kbd>+</kbd> <kbd>−</kbd> <kbd>0</kbd></span><span>Zoom in / out / reset</span>
+            <span><kbd>F</kbd></span><span>Fullscreen</span>
+            <span><kbd>T</kbd></span><span>Show / hide page strip</span>
+            <span><kbd>P</kbd></span><span>Autoplay</span>
+            <span><kbd>S</kbd></span><span>Sound on / off</span>
+            <span><kbd>Esc</kbd></span><span>Close</span>
+        </div>
     </div>
 
     <!-- Stage -->
     <div class="fb-stage" id="fbStage">
-        <!-- Left arrow -->
-        <div class="fb-arrow fb-arrow-left" id="fbPrevBtn" onclick="fbFlipPrev()" title="Previous page">&#10094;</div>
-        <!-- Book wrapper (zoom target) -->
-        <div id="fbBookWrap">
-            <div id="fbBook"></div>
+        <div class="fb-loading" id="fbLoading">
+            <div class="fb-loader-book" aria-hidden="true"><span></span><span></span><span></span></div>
+            <div class="fb-loading-text" id="fbLoadingText">Preparing your flipbook…</div>
+            <div class="fb-progress"><div id="fbProgressBar"></div></div>
         </div>
-        <!-- Right arrow -->
-        <div class="fb-arrow fb-arrow-right" id="fbNextBtn" onclick="fbFlipNext()" title="Next page">&#10095;</div>
+
+        <button type="button" class="fb-arrow fb-arrow-prev" id="fbPrev" title="Previous page" aria-label="Previous page">
+            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M15 19l-7-7 7-7"/></svg>
+        </button>
+
+        <div class="fb-zoom-layer" id="fbZoomLayer">
+            <div class="fb-frame" id="fbFrame">
+                <div class="fb-book-shadow"></div>
+                <div class="fb-edge fb-edge-l"></div>
+                <div class="fb-edge fb-edge-r"></div>
+                <div id="fbBook"></div>
+                <div class="fb-spine"></div>
+            </div>
+        </div>
+
+        <button type="button" class="fb-arrow fb-arrow-next" id="fbNext" title="Next page" aria-label="Next page">
+            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M9 5l7 7-7 7"/></svg>
+        </button>
+
+        <div class="fb-toast" id="fbToast" role="status"><span></span><button type="button" class="fb-btn"></button></div>
+        <div class="fb-hint" id="fbHint" aria-hidden="true"><div class="fb-hint-hand"></div>Swipe to turn the page · pinch to zoom</div>
     </div>
 
-    <!-- Controls bar -->
-    <div class="fb-controls" id="fbControls" style="display:none">
-        <button class="fb-icon-btn" onclick="fbFlipPrev()">&#10094; Prev</button>
-        <div class="fb-page-pill" id="fbPagePill">— / —</div>
-        <button class="fb-icon-btn" onclick="fbFlipNext()">Next &#10095;</button>
-    </div>
-
-    <!-- Thumbnail strip -->
-    <div class="fb-thumbs-bar" id="fbThumbsBar" style="display:none">
-        <div class="fb-thumbs" id="fbThumbs"></div>
+    <!-- Dock -->
+    <div class="fb-dock-wrap">
+        <div class="fb-thumbs" id="fbThumbs" aria-label="Pages"></div>
+        <div class="fb-dock">
+            <button type="button" class="fb-btn" id="fbDockPrev" title="Previous page" aria-label="Previous page">
+                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M15 19l-7-7 7-7"/></svg>
+            </button>
+            <div class="fb-scrub">
+                <input type="range" id="fbScrub" min="1" max="1" value="1" step="1" aria-label="Go to page">
+                <div class="fb-scrub-preview" id="fbScrubPreview" aria-hidden="true"><canvas></canvas><span></span></div>
+            </div>
+            <div class="fb-pill" id="fbPill">— / —</div>
+            <button type="button" class="fb-btn" id="fbDockNext" title="Next page" aria-label="Next page">
+                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M9 5l7 7-7 7"/></svg>
+            </button>
+            <span class="fb-sep"></span>
+            <button type="button" class="fb-btn fb-autoplay" id="fbPlayBtn" title="Autoplay (P)" aria-label="Autoplay" aria-pressed="false">
+                <svg class="fb-ico-play" xmlns="http://www.w3.org/2000/svg" fill="currentColor" viewBox="0 0 24 24"><path d="M8 5.14v13.72a1 1 0 001.5.86l11.04-6.86a1 1 0 000-1.72L9.5 4.28A1 1 0 008 5.14z"/></svg>
+                <svg class="fb-ico-pause" xmlns="http://www.w3.org/2000/svg" fill="currentColor" viewBox="0 0 24 24" style="display:none"><path d="M7 4h3.5v16H7zM13.5 4H17v16h-3.5z"/></svg>
+            </button>
+            <button type="button" class="fb-btn" id="fbThumbsBtn" title="Page strip (T)" aria-label="Show page strip" aria-pressed="false">
+                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2V6zm10 0a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2V6zM4 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2v-2zm10 0a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2v-2z"/></svg>
+            </button>
+        </div>
     </div>
 </div>
+<?php endif; ?>
 
 <!-- PDF.js -->
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js" crossorigin="anonymous"></script>
@@ -714,501 +679,27 @@ $fileSizeHuman = $pdfManager->humanFileSize($pdf['file_size']);
 const VIEWER_CONFIG = {
     pdfUrl:         <?= json_encode($pdfUrl) ?>,
     pdfId:          <?= (int)$pdf['id'] ?>,
+    title:          <?= json_encode((string)$pdf['title'], JSON_HEX_TAG | JSON_HEX_AMP) ?>,
+    shareUrl:       <?= json_encode($shareUrl, JSON_HEX_TAG | JSON_HEX_AMP) ?>,
     analyticsUrl:   <?= json_encode($config['base_url'] . '/api/analytics.php') ?>,
     enableAnalytics:<?= json_encode(getSetting('analytics_enabled', true)) ?>,
     showThumbs:     true,
     defaultView:    <?= json_encode($defaultView) ?>,
 };
 </script>
-<script src="../<?= asset('assets/js/viewer.js') ?>"></script>
+<script src="<?= e($assetBase) ?>/<?= asset('assets/js/viewer.js') ?>"></script>
 
+<?php if ($flipbookEnabled): ?>
 <!-- StPageFlip — MIT licence -->
 <script src="https://cdn.jsdelivr.net/npm/page-flip@2.0.7/dist/js/page-flip.browser.js"></script>
 <script>
-/* ================================================================
-   FLIPBOOK ENGINE
-================================================================ */
-(function () {
-    'use strict';
-
-    /* ---------- state ---------- */
-    const fb = {
-        ready:         false,
-        instance:      null,
-        totalPages:    0,
-        zoom:          1.0,
-        soundOn:       true,   // on by default
-        doubleMode:    true,   // effective layout for the current init
-        preferDouble:  true,   // what the user asked for (survives resize / mobile auto-switch)
-        pdfDoc:        null,   // loaded document (re-used across re-inits)
-        canvases:      [],     // fully rendered page canvases
-        singlePageIdx: 0,      // current page in single-page mode
-        singleFlipTo:  null,   // function set during single-mode init
-        dispW:         0,
-        dispH:         0,
-    };
-
-    /* ---------- Audio (page-turn sounds with synth fallback) ---------- */
-    const flipAudios = [
-        new Audio('../assets/sounds/sound1.mp3'),
-        new Audio('../assets/sounds/sound2.mp3'),
-        new Audio('../assets/sounds/sound3.mp3')
-    ];
-    flipAudios.forEach(a => { a.preload = 'auto'; });
-
-    let synthAudioCtx = null;
-    function playSynthWhoosh() {
-        try {
-            if (!synthAudioCtx) synthAudioCtx = new (window.AudioContext || window.webkitAudioContext)();
-            const sr  = synthAudioCtx.sampleRate;
-            const dur = 0.22;
-            const buf = synthAudioCtx.createBuffer(1, Math.ceil(sr * dur), sr);
-            const d   = buf.getChannelData(0);
-            for (let i = 0; i < d.length; i++) {
-                const t   = i / sr;
-                const env = Math.exp(-t * 18) * Math.sin(Math.PI * t / dur);
-                const noise = (Math.random() * 2 - 1);
-                d[i] = (noise * 0.55 + Math.sin(2 * Math.PI * 180 * t) * 0.08) * env * 0.35;
-            }
-            const filter = synthAudioCtx.createBiquadFilter();
-            filter.type = 'bandpass';
-            filter.frequency.value = 1200;
-            filter.Q.value = 0.7;
-            const gain = synthAudioCtx.createGain();
-            gain.gain.setValueAtTime(1.4, synthAudioCtx.currentTime);
-            gain.gain.exponentialRampToValueAtTime(0.001, synthAudioCtx.currentTime + dur);
-            const src = synthAudioCtx.createBufferSource();
-            src.buffer = buf;
-            src.connect(filter);
-            filter.connect(gain);
-            gain.connect(synthAudioCtx.destination);
-            src.start();
-        } catch (_) {}
-    }
-
-    function playFlipSound() {
-        if (!fb.soundOn) return;
-        try {
-            const audio = flipAudios[Math.floor(Math.random() * flipAudios.length)];
-            audio.currentTime = 0;
-            const p = audio.play();
-            if (p && typeof p.catch === 'function') {
-                p.catch(() => playSynthWhoosh());
-            }
-        } catch (_) {
-            playSynthWhoosh();
-        }
-    }
-
-    /* ---------- open / close ---------- */
-    window.openFlipbook = async function () {
-        document.getElementById('fbOverlay').classList.remove('fb-hidden');
-        document.body.style.overflow = 'hidden';
-        await new Promise(r => setTimeout(r, 100));
-        if (!fb.ready) {
-            await initFlipbook();
-        } else {
-            updateUI(currentFlipIndex());
-        }
-    };
-
-    function currentFlipIndex() {
-        if (!fb.doubleMode) return fb.singlePageIdx;
-        try { return fb.instance ? fb.instance.getCurrentPageIndex() : 0; } catch (_) { return 0; }
-    }
-
-    /**
-     * Tear down the current book and return a fresh, empty #fbBook element.
-     * StPageFlip's destroy() REMOVES the element it was mounted on, so after
-     * layout toggles or window resizes, recreating #fbBook keeps the container valid.
-     */
-    function resetBookElement() {
-        if (fb.instance) {
-            try { fb.instance.destroy(); } catch (_) {}
-            fb.instance = null;
-        }
-        let bookEl = document.getElementById('fbBook');
-        if (!bookEl) {
-            bookEl = document.createElement('div');
-            bookEl.id = 'fbBook';
-            document.getElementById('fbBookWrap').appendChild(bookEl);
-        }
-        bookEl.innerHTML = '';
-        bookEl.removeAttribute('style');
-        bookEl.className = '';
-        return bookEl;
-    }
-
-    window.closeFlipbook = function () {
-        document.getElementById('fbOverlay').classList.add('fb-hidden');
-        document.body.style.overflow = '';
-    };
-
-    /* ---------- flip controls ---------- */
-    window.fbFlipPrev = function () {
-        if (fb.doubleMode) {
-            if (fb.instance) { fb.instance.flipPrev('bottom'); }
-        } else {
-            if (fb.singleFlipTo && fb.singlePageIdx > 0) {
-                fb.singleFlipTo(fb.singlePageIdx - 1, 'prev');
-            }
-        }
-    };
-    window.fbFlipNext = function () {
-        if (fb.doubleMode) {
-            if (fb.instance) { fb.instance.flipNext('bottom'); }
-        } else {
-            if (fb.singleFlipTo && fb.singlePageIdx < fb.totalPages - 1) {
-                fb.singleFlipTo(fb.singlePageIdx + 1, 'next');
-            }
-        }
-    };
-
-    /* ---------- zoom ---------- */
-    function applyZoom() {
-        document.getElementById('fbBookWrap').style.transform = `scale(${fb.zoom})`;
-        document.getElementById('fbZoomLabel').textContent = Math.round(fb.zoom * 100) + '%';
-    }
-    document.getElementById('fbZoomIn').addEventListener('click', () => {
-        fb.zoom = Math.min(2.5, +(fb.zoom + 0.15).toFixed(2)); applyZoom();
-    });
-    document.getElementById('fbZoomOut').addEventListener('click', () => {
-        fb.zoom = Math.max(0.4, +(fb.zoom - 0.15).toFixed(2)); applyZoom();
-    });
-    document.addEventListener('wheel', function (e) {
-        if (document.getElementById('fbOverlay').classList.contains('fb-hidden')) return;
-        if (e.ctrlKey) {
-            e.preventDefault();
-            fb.zoom = Math.max(0.4, Math.min(2.5, +(fb.zoom - e.deltaY * 0.003).toFixed(2)));
-            applyZoom();
-        }
-    }, { passive: false });
-
-    /* ---------- sound toggle ---------- */
-    document.getElementById('fbSoundBtn').addEventListener('click', function () {
-        fb.soundOn = !fb.soundOn;
-        this.classList.toggle('fb-active', fb.soundOn);
-    });
-
-    /* ---------- keyboard navigation ---------- */
-    document.addEventListener('keydown', function (e) {
-        if (document.getElementById('fbOverlay').classList.contains('fb-hidden')) return;
-        if (e.key === 'ArrowLeft'  || e.key === 'ArrowUp')   fbFlipPrev();
-        if (e.key === 'ArrowRight' || e.key === 'ArrowDown') fbFlipNext();
-        if (e.key === 'Escape') closeFlipbook();
-    });
-
-    /* ---------- layout toggle (single / double) ---------- */
-    document.getElementById('fbLayoutBtn').addEventListener('click', async function () {
-        fb.preferDouble = !fb.doubleMode;
-        fb.singleFlipTo = null;
-        // Reinitialize with new layout
-        fb.ready = false;
-        resetBookElement();
-        document.getElementById('fbControls').style.display = 'none';
-        document.getElementById('fbThumbsBar').style.display = 'none';
-        document.getElementById('fbLoading').style.display = 'flex';
-        document.getElementById('fbProgressBar').style.width = '0%';
-        await initFlipbook();
-    });
-
-    /* ---------- update UI on page change ---------- */
-    function updateUI(pageIndex) {
-        const total = fb.totalPages;
-        const current = pageIndex + 1;
-        const pill = document.getElementById('fbPagePill');
-        if (pill) pill.textContent = `${current} / ${total}`;
-        
-        // Update active class on thumbnails
-        document.querySelectorAll('.fb-thumb-item').forEach((el, i) => {
-            el.classList.toggle('fb-thumb-active', i === pageIndex);
-        });
-        const active = document.querySelector('.fb-thumb-item.fb-thumb-active');
-        if (active) active.scrollIntoView({ inline: 'center', behavior: 'smooth' });
-    }
-
-    /* ---------- Window resize / rotation listener ---------- */
-    let fbResizeTimer;
-    window.addEventListener('resize', () => {
-        if (document.getElementById('fbOverlay').classList.contains('fb-hidden')) return;
-        if (!fb.ready) return;
-        clearTimeout(fbResizeTimer);
-        fbResizeTimer = setTimeout(async () => {
-            fb.ready = false;
-            resetBookElement();
-            await initFlipbook();
-        }, 250);
-    });
-
-    /* ---------- INIT ---------- */
-    async function initFlipbook() {
-        const loadingEl  = document.getElementById('fbLoading');
-        const progressEl = document.getElementById('fbProgressBar');
-        const textEl     = document.getElementById('fbLoadingText');
-        const bookEl     = resetBookElement();
-        const stageEl    = document.getElementById('fbStage');
-
-        loadingEl.style.display = 'flex';
-
-        if (!pdfjsLib.GlobalWorkerOptions.workerSrc) {
-            pdfjsLib.GlobalWorkerOptions.workerSrc =
-                'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
-        }
-
-        textEl.textContent = 'Loading document…';
-        // Re-use document if already loaded by the main viewer
-        if (!fb.pdfDoc) {
-            fb.pdfDoc = (typeof window.getViewerPdfDoc === 'function' && window.getViewerPdfDoc())
-                || await pdfjsLib.getDocument({ url: VIEWER_CONFIG.pdfUrl, withCredentials: true }).promise;
-        }
-        const pdfDoc = fb.pdfDoc;
-        fb.totalPages = pdfDoc.numPages;
-
-        const pg1   = await pdfDoc.getPage(1);
-        const vp1   = pg1.getViewport({ scale: 1 });
-        const pageW = vp1.width;
-        const pageH = vp1.height;
-
-        const isMobile   = window.innerWidth <= 640;
-        fb.doubleMode    = fb.preferDouble && !isMobile;
-        const arrowPad   = isMobile ? 10 : 120;
-        const ctrlEl     = document.getElementById('fbControls');
-        const thumbBarEl = document.getElementById('fbThumbsBar');
-        ctrlEl.style.cssText    = 'display:flex;visibility:hidden';
-        thumbBarEl.style.cssText = 'display:block;visibility:hidden';
-        await new Promise(r => requestAnimationFrame(r));
-        const stageW = Math.max(100, stageEl.clientWidth  - arrowPad);
-        const stageH = Math.max(100, stageEl.clientHeight - 8);
-        ctrlEl.style.cssText    = 'display:none';
-        thumbBarEl.style.cssText = 'display:none';
-
-        if (!isMobile && fb.doubleMode) {
-            const testScale = Math.min(stageW / (pageW * 2), stageH / pageH);
-            const heightFill = (pageH * testScale) / stageH;
-            if (heightFill < 0.55) fb.doubleMode = false;
-        }
-
-        // Keep the toolbar label in sync with the layout actually used
-        const layoutLbl = document.querySelector('#fbLayoutBtn .fb-layout-label');
-        if (layoutLbl) layoutLbl.textContent = fb.doubleMode ? 'Double' : 'Single';
-
-        const spread    = fb.doubleMode ? 2 : 1;
-        const scaleW    = stageW / (pageW * spread);
-        const scaleH    = stageH / pageH;
-        const dispScale = Math.min(scaleW, scaleH);
-        const dispW     = Math.round(pageW  * dispScale);
-        const dispH     = Math.round(pageH  * dispScale);
-        const dpr       = Math.min(window.devicePixelRatio || 1, 3);
-
-        bookEl.innerHTML = '';
-        fb.canvases = [];
-        const thumbsEl = document.getElementById('fbThumbs');
-        thumbsEl.innerHTML = '';
-
-        bookEl.style.width  = (dispW * spread) + 'px';
-        bookEl.style.height = dispH + 'px';
-        fb.zoom = 1.0; applyZoom();
-        fb.dispW = dispW; fb.dispH = dispH;
-
-        for (let i = 1; i <= fb.totalPages; i++) {
-            textEl.textContent = `Rendering page ${i} of ${fb.totalPages}…`;
-            progressEl.style.width = (i / fb.totalPages * 90 + 10) + '%';
-
-            const page = await pdfDoc.getPage(i);
-            const vp   = page.getViewport({ scale: 1 });
-            const pW   = vp.width;
-
-            const renderScale = (dispW * dpr) / pW;
-            const rVp = page.getViewport({ scale: renderScale });
-
-            const cv = document.createElement('canvas');
-            cv.width  = Math.round(dispW * dpr);
-            cv.height = Math.round(dispH * dpr);
-            cv.style.cssText = 'display:block;width:100%;height:100%;object-fit:contain;';
-            await page.render({
-                canvasContext: cv.getContext('2d', { willReadFrequently: true }),
-                viewport: rVp
-            }).promise;
-            fb.canvases.push(cv);
-
-            // Double page element for StPageFlip
-            const div = document.createElement('div');
-            div.className = 'fb-page' + (i === 1 || i === fb.totalPages ? ' fb-cover' : '');
-            div.style.cssText = `width:${dispW}px;height:${dispH}px;`;
-            
-            const cvClone = document.createElement('canvas');
-            cvClone.width  = Math.round(dispW * dpr);
-            cvClone.height = Math.round(dispH * dpr);
-            cvClone.style.cssText = 'display:block;width:100%;height:100%;object-fit:contain;';
-            cvClone.getContext('2d').drawImage(cv, 0, 0);
-            div.appendChild(cvClone);
-            bookEl.appendChild(div);
-
-            // Thumbnail element
-            const tW = 52, tH = Math.round(pageH / pageW * tW);
-            const tCv = document.createElement('canvas');
-            tCv.width = tW * dpr; tCv.height = tH * dpr;
-            tCv.style.width = tW + 'px'; tCv.style.height = tH + 'px';
-            const tDiv = document.createElement('div');
-            tDiv.className = 'fb-thumb-item' + (i === 1 ? ' fb-thumb-active' : '');
-            tDiv.title = `Page ${i}`;
-            tDiv.appendChild(tCv);
-            tDiv.addEventListener('click', () => {
-                if (fb.doubleMode) {
-                    fb.instance && fb.instance.flip(i - 1);
-                } else if (fb.singleFlipTo) {
-                    fb.singleFlipTo(i - 1, i - 1 > fb.singlePageIdx ? 'next' : 'prev');
-                }
-            });
-            thumbsEl.appendChild(tDiv);
-
-            (async () => {
-                try {
-                    const vpThumb = page.getViewport({ scale: (tW * dpr) / pageW });
-                    await page.render({ canvasContext: tCv.getContext('2d'), viewport: vpThumb }).promise;
-                } catch (_) {}
-            })();
-        }
-
-        if (fb.doubleMode) {
-            /* ── Double-page mode: 3D Book Curl with StPageFlip ── */
-            const pf = new St.PageFlip(bookEl, {
-                width:               dispW,
-                height:              dispH,
-                size:                'fixed',
-                minWidth:            150,
-                maxWidth:            dispW,
-                minHeight:           200,
-                maxHeight:           dispH,
-                drawShadow:          true,
-                flippingTime:        700,
-                usePortrait:         false,
-                startZIndex:         0,
-                autoSize:            false,
-                maxShadowOpacity:    0.5,
-                showCover:           true,
-                mobileScrollSupport: true,
-                clickEventForward:   true,
-                useMouseEvents:      true,
-                swipeDistance:       30,
-                showPageCorners:     true,
-                disableFlipByClick:  false,
-            });
-            pf.loadFromHTML(bookEl.querySelectorAll('.fb-page'));
-            pf.on('flip', (e) => { updateUI(e.data); playFlipSound(); });
-            fb.instance = pf;
-
-        } else {
-            /* ── Single-page mode: 3D Perspective Leaf Turn ── */
-            bookEl.innerHTML = '';
-            fb.singlePageIdx = 0;
-
-            const singleEl = document.createElement('div');
-            singleEl.id = 'fbSinglePage';
-            singleEl.style.cssText = [
-                `width:${dispW}px`, `height:${dispH}px`,
-                'position:relative', 'overflow:hidden',
-                'box-shadow:0 25px 65px rgba(0,0,0,.7), 0 0 30px rgba(0,0,0,.35)',
-                'border-radius:6px', 'background:#fff',
-                'perspective:1600px', 'transform-style:preserve-3d',
-            ].join(';');
-            bookEl.appendChild(singleEl);
-
-            let isAnimating = false;
-
-            function renderSinglePage(idx, dir) {
-                if (idx < 0 || idx >= fb.totalPages) return;
-                fb.singlePageIdx = idx;
-
-                const cv = fb.canvases[idx];
-                const cvEl = document.createElement('canvas');
-                cvEl.width  = Math.round(dispW * dpr);
-                cvEl.height = Math.round(dispH * dpr);
-                cvEl.style.cssText = 'display:block;width:100%;height:100%;object-fit:contain;';
-                cvEl.getContext('2d').drawImage(cv, 0, 0);
-
-                const newLayer = document.createElement('div');
-                newLayer.className = 'fb-single-layer';
-                newLayer.appendChild(cvEl);
-
-                const curLayer = singleEl.querySelector('.fb-single-layer');
-
-                if (dir && curLayer && !isAnimating) {
-                    isAnimating = true;
-                    const isNext = dir === 'next';
-                    curLayer.style.zIndex = '2';
-                    newLayer.style.zIndex = '1';
-                    curLayer.style.transformOrigin = isNext ? 'left center' : 'right center';
-                    newLayer.style.transformOrigin = isNext ? 'right center' : 'left center';
-
-                    newLayer.style.transform = `perspective(1600px) rotateY(${isNext ? '30deg' : '-30deg'}) scale(0.96)`;
-                    newLayer.style.opacity   = '0.7';
-                    singleEl.appendChild(newLayer);
-
-                    requestAnimationFrame(() => {
-                        requestAnimationFrame(() => {
-                            curLayer.style.transition = 'transform 0.42s cubic-bezier(0.25, 1, 0.5, 1), opacity 0.38s ease';
-                            curLayer.style.transform  = `perspective(1600px) rotateY(${isNext ? '-85deg' : '85deg'}) scale(0.92)`;
-                            curLayer.style.opacity    = '0';
-
-                            newLayer.style.transition = 'transform 0.42s cubic-bezier(0.25, 1, 0.5, 1), opacity 0.38s ease';
-                            newLayer.style.transform  = 'perspective(1600px) rotateY(0deg) scale(1)';
-                            newLayer.style.opacity    = '1';
-
-                            setTimeout(() => {
-                                if (curLayer.parentNode === singleEl) {
-                                    singleEl.removeChild(curLayer);
-                                }
-                                newLayer.style.transition = 'none';
-                                newLayer.style.zIndex = '1';
-                                isAnimating = false;
-                            }, 430);
-                        });
-                    });
-                } else {
-                    singleEl.innerHTML = '';
-                    newLayer.style.transform = 'none';
-                    newLayer.style.opacity   = '1';
-                    singleEl.appendChild(newLayer);
-                }
-
-                updateUI(idx);
-                playFlipSound();
-            }
-
-            fb.singleFlipTo = renderSinglePage;
-
-            let touchStartX = 0;
-            let touchStartY = 0;
-            singleEl.addEventListener('touchstart', (e) => {
-                touchStartX = e.touches[0].clientX;
-                touchStartY = e.touches[0].clientY;
-            }, { passive: true });
-            
-            singleEl.addEventListener('touchend', (e) => {
-                const touchEndX = e.changedTouches[0].clientX;
-                const touchEndY = e.changedTouches[0].clientY;
-                const diffX = touchEndX - touchStartX;
-                const diffY = touchEndY - touchStartY;
-                if (Math.abs(diffX) > 40 && Math.abs(diffY) < 60) {
-                    if (diffX < 0) {
-                        fbFlipNext();
-                    } else {
-                        fbFlipPrev();
-                    }
-                }
-            }, { passive: true });
-
-            renderSinglePage(0, null);
-        }
-
-        fb.ready = true;
-        loadingEl.style.display  = 'none';
-        document.getElementById('fbControls').style.display  = 'flex';
-        document.getElementById('fbThumbsBar').style.display = 'block';
-        updateUI(0);
-    }
-}());
+window.FLIPBOOK_CONFIG = {
+    pdfUrl:    <?= json_encode($pdfUrl) ?>,
+    docKey:    <?= (int)$pdf['id'] ?>,
+    soundBase: <?= json_encode($assetBase . '/assets/sounds/') ?>,
+};
 </script>
+<script src="<?= e($assetBase) ?>/<?= asset('assets/js/flipbook.js') ?>"></script>
+<?php endif; ?>
 </body>
 </html>

@@ -14,6 +14,8 @@ require ROOT . '/includes/Analytics.php';
 require ROOT . '/includes/helpers.php';
 
 $config = bootstrap();
+// Only reads the session — don't hold its lock while the viewer is loading
+session_write_close();
 
 // Only accept POST
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
@@ -25,7 +27,7 @@ if (!getSetting('analytics_enabled', true)) {
 }
 
 $input = json_decode(file_get_contents('php://input'), true);
-if (!$input) {
+if (!is_array($input)) { // a JSON scalar (e.g. `1`) used to raise warnings
     json_response(['error' => 'Invalid JSON'], 400);
 }
 
@@ -45,7 +47,8 @@ if (!$exists) {
 
 switch ($action) {
     case 'page_view':
-        if ($pageNum < 1) json_response(['error' => 'Invalid page'], 400);
+        // page_number is SMALLINT UNSIGNED: larger values were a SQL error (500)
+        if ($pageNum < 1 || $pageNum > 65535) json_response(['error' => 'Invalid page'], 400);
         Analytics::recordPageView($pdfId, $pageNum);
         json_response(['ok' => true]);
         break;

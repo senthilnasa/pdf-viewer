@@ -217,10 +217,18 @@ class Category
 
         $slug = ($name !== $current['name']) ? $this->generateSlug($name, $id) : $current['slug'];
 
-        Database::query(
-            'UPDATE categories SET name = ?, slug = ?, parent_id = ? WHERE id = ?',
-            [$name, $slug, $parentId, $id]
-        );
+        try {
+            Database::query(
+                'UPDATE categories SET name = ?, slug = ?, parent_id = ? WHERE id = ?',
+                [$name, $slug, $parentId, $id]
+            );
+        } catch (PDOException $e) {
+            // Concurrent create/rename produced the same slug (create() handles this too)
+            if (Database::isDuplicateKey($e)) {
+                return ['success' => false, 'error' => 'A category with this name was just created. Please refresh.'];
+            }
+            throw $e;
+        }
 
         return ['success' => true];
     }

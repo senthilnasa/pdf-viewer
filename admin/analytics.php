@@ -5,6 +5,7 @@ require ROOT . '/includes/Auth.php';
 require ROOT . '/includes/PDF.php';
 require ROOT . '/includes/Analytics.php';
 require ROOT . '/includes/helpers.php';
+require_once ROOT . '/admin/partials/ui.php';
 
 $config = bootstrap();
 $auth->requireRole('viewer');
@@ -12,8 +13,8 @@ $auth->requireRole('viewer');
 $pdfManager = new PDF($config);
 $siteName   = getSetting('site_name', $config['site_name']);
 
-$pdfId = (int)get('pdf_id', 0);
-$days  = (int)get('days', 30);
+$pdfId = is_scalar(get('pdf_id', 0)) ? (int)get('pdf_id', 0) : 0;
+$days  = is_scalar(get('days', 30)) ? (int)get('days', 30) : 30;
 $days  = in_array($days, [7, 14, 30, 90]) ? $days : 30;
 
 $allDocs     = $pdfManager->getAll(['status' => 'active']);
@@ -40,13 +41,13 @@ $heatmapMax = max(1, ...array_column($heatmap, 'views'));
 
 // Heatmap color helper
 function heatCell(int $views, int $max): string {
-    if ($views === 0) return '#edf2f7';
+    if ($views === 0) return 'var(--bg-subtle)';
     $p = $views / $max;
-    if ($p < 0.2) return '#bee3f8';
-    if ($p < 0.4) return '#63b3ed';
-    if ($p < 0.65) return '#3182ce';
-    if ($p < 0.85) return '#2b6cb0';
-    return '#1a365d';
+    if ($p < 0.2) return 'rgba(99,102,241,.18)';
+    if ($p < 0.4) return 'rgba(99,102,241,.34)';
+    if ($p < 0.65) return 'rgba(99,102,241,.55)';
+    if ($p < 0.85) return 'rgba(99,102,241,.78)';
+    return 'rgba(79,70,229,1)';
 }
 
 $weekdays = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
@@ -62,31 +63,34 @@ $weekdays = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js" defer></script>
     <style>
         /* ── Cloudflare-style stat cards ── */
-        .cf-stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(200px,1fr)); gap:1rem; margin-bottom:1.5rem; }
-        .cf-card  { background:#fff; border:1px solid #e2e8f0; border-radius:12px; padding:1.25rem 1.5rem; }
-        .cf-card-label { font-size:.75rem; font-weight:600; text-transform:uppercase; letter-spacing:.06em; color:#718096; margin-bottom:.4rem; }
-        .cf-card-value { font-size:2rem; font-weight:700; color:#1a202c; line-height:1; }
-        .cf-card-sub   { font-size:.78rem; color:#a0aec0; margin-top:.35rem; }
+        .cf-stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:1rem; margin-bottom:1.5rem; }
+        .cf-card  { background:var(--bg); border:1px solid var(--border); border-radius:var(--radius-lg); padding:1rem 1.25rem 1.125rem; box-shadow:var(--shadow); }
+        .analytics-grid > .card { margin-bottom:0; }
+        @media(max-width:768px){ .cf-stats { grid-template-columns:repeat(2,minmax(0,1fr)); gap:.75rem; } .cf-card { padding:1rem; } .cf-card-value { font-size:1.5rem !important; } }
+        @media(max-width:359px){ .cf-stats { grid-template-columns:minmax(0,1fr); } }
+        .cf-card-label { font-size:.8125rem; font-weight:500; color:var(--text-muted); margin-bottom:.5rem; }
+        .cf-card-value { font-size:1.625rem; font-weight:650; color:var(--text); line-height:1.15; letter-spacing:-.02em; font-variant-numeric:tabular-nums; }
+        .cf-card-sub   { font-size:.75rem; color:var(--text-muted); margin-top:.375rem; }
         .cf-card-badge { display:inline-block; font-size:.7rem; font-weight:700; padding:2px 7px; border-radius:9999px; margin-left:.4rem; vertical-align:middle; }
         .badge-up   { background:#c6f6d5; color:#276749; }
         .badge-down { background:#fed7d7; color:#9b2c2c; }
 
         /* ── Role donut row ── */
-        .role-row { display:flex; align-items:center; gap:.75rem; padding:.5rem 0; border-bottom:1px solid #f0f4f8; }
+        .role-row { display:flex; align-items:center; gap:.75rem; padding:.5rem 0; border-bottom:1px solid var(--border-soft); }
         .role-row:last-child { border-bottom:none; }
         .role-dot  { width:10px; height:10px; border-radius:50%; flex-shrink:0; }
-        .role-name { flex:1; font-size:.85rem; color:#4a5568; text-transform:capitalize; }
-        .role-bar-wrap { width:90px; height:6px; background:#edf2f7; border-radius:3px; overflow:hidden; }
+        .role-name { flex:1; font-size:.8125rem; color:var(--text-secondary); text-transform:capitalize; }
+        .role-bar-wrap { width:90px; height:6px; background:var(--bg-subtle); border-radius:3px; overflow:hidden; }
         .role-bar  { height:100%; border-radius:3px; }
-        .role-count{ font-size:.85rem; font-weight:600; color:#2d3748; width:28px; text-align:right; }
+        .role-count{ font-size:.8125rem; font-weight:600; color:var(--text); width:28px; text-align:right; font-variant-numeric:tabular-nums; }
 
         /* ── Activity heatmap ── */
         .heatmap-wrap   { overflow-x:auto; }
         .heatmap-table  { border-collapse:separate; border-spacing:3px; min-width:600px; }
-        .heatmap-table th { font-size:.65rem; color:#a0aec0; font-weight:600; text-align:center; padding:0 2px; }
-        .heatmap-table td { width:22px; height:22px; border-radius:3px; cursor:default; }
-        .heatmap-table td:hover { opacity:.75; outline:2px solid #4299e1; }
-        .hm-row-label   { font-size:.7rem; color:#718096; white-space:nowrap; padding-right:6px; text-align:right; }
+        .heatmap-table th { font-size:.6875rem; color:var(--text-faint); font-weight:500; text-align:left; padding:0 2px; }
+        .heatmap-table td { width:22px; height:22px; border-radius:4px; cursor:default; }
+        .heatmap-table td:hover { outline:2px solid var(--primary); outline-offset:-1px; }
+        .hm-row-label   { font-size:.75rem; color:var(--text-muted); white-space:nowrap; padding-right:8px; text-align:right; }
 
         /* ── Views area chart ── */
         .chart-wrap { position:relative; height:260px; }
@@ -113,25 +117,26 @@ $weekdays = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
 
         <!-- Page header + filters -->
         <div class="page-header">
-            <div>
+            <div class="page-header-text">
                 <h1>Analytics</h1>
-                <p class="text-muted"><?= $selectedPdf ? e($selectedPdf['title']) : 'All Documents' ?></p>
+                <p class="page-subtitle"><?= $selectedPdf ? e($selectedPdf['title']) . ' · last ' . $days . ' days' : 'All documents · last ' . $days . ' days' ?></p>
             </div>
-            <div style="display:flex;gap:.75rem;align-items:center">
+            <div class="page-actions">
                 <form method="GET" style="display:flex;gap:.5rem;flex-wrap:wrap">
-                    <select name="pdf_id" class="form-control" onchange="this.form.submit()">
+                    <label class="sr-only" for="anDoc">Document</label>
+                    <select name="pdf_id" id="anDoc" class="form-control" onchange="this.form.submit()" style="max-width:280px">
                         <option value="">All Documents</option>
                         <?php foreach ($allDocs as $d): ?>
-                        <option value="<?= $d['id'] ?>" <?= $pdfId===$d['id']?'selected':'' ?>><?= e($d['title']) ?></option>
+                        <option value="<?= (int)$d['id'] ?>" <?= $pdfId === (int)$d['id'] ? 'selected' : '' ?>><?= e(mb_substr($d['title'], 0, 60)) ?></option>
                         <?php endforeach; ?>
                     </select>
-                    <select name="days" class="form-control" onchange="this.form.submit()">
-                        <option value="7"  <?= $days===7 ?'selected':'' ?>>Last 7 days</option>
-                        <option value="14" <?= $days===14?'selected':'' ?>>Last 14 days</option>
-                        <option value="30" <?= $days===30?'selected':'' ?>>Last 30 days</option>
-                        <option value="90" <?= $days===90?'selected':'' ?>>Last 90 days</option>
-                    </select>
+                    <input type="hidden" name="days" value="<?= $days ?>">
                 </form>
+                <div class="segmented" role="group" aria-label="Date range">
+                    <?php foreach ([7 => '7d', 14 => '14d', 30 => '30d', 90 => '90d'] as $_d => $_l): ?>
+                    <a href="?<?= e(http_build_query(array_filter(['pdf_id' => $pdfId ?: null, 'days' => $_d]))) ?>" class="<?= $days === $_d ? 'active' : '' ?>"<?= $days === $_d ? ' aria-current="true"' : '' ?> title="Last <?= $_d ?> days"><?= $_l ?></a>
+                    <?php endforeach; ?>
+                </div>
             </div>
         </div>
 
@@ -195,7 +200,7 @@ $weekdays = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
                     </div>
                     <div style="flex:1;min-width:120px">
                         <?php
-                        $roleColors = ['admin'=>'#e53e3e','editor'=>'#d69e2e','viewer'=>'#3182ce'];
+                        $roleColors = ['admin'=>'#4f46e5','editor'=>'#0ea5e9','viewer'=>'#94a3b8'];
                         $roleTotal  = max(1, array_sum(array_column($userStats['by_role'], 'count')));
                         foreach ($userStats['by_role'] as $r):
                             $pct = round($r['count'] / $roleTotal * 100);
@@ -211,7 +216,7 @@ $weekdays = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
                         <?php if (empty($userStats['by_role'])): ?>
                         <p class="text-muted" style="font-size:.85rem">No users yet.</p>
                         <?php endif; ?>
-                        <div style="margin-top:.75rem;padding-top:.75rem;border-top:1px solid #edf2f7;font-size:.8rem;color:#718096">
+                        <div style="margin-top:.75rem;padding-top:.75rem;border-top:1px solid var(--border-soft);font-size:.8125rem;color:var(--text-muted)">
                             <?= $userStats['inactive'] ?> inactive &nbsp;·&nbsp; <?= $userStats['total'] ?> total
                         </div>
                     </div>
@@ -223,20 +228,22 @@ $weekdays = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
             <div class="card">
                 <div class="card-header"><h3 class="card-title">Top Documents</h3></div>
                 <div class="card-body" style="padding:0">
+                    <div class="table-responsive">
                     <table class="table">
-                        <thead><tr><th>#</th><th>Document</th><th>Views</th><th>Unique</th></tr></thead>
+                        <thead><tr><th>#</th><th>Document</th><th class="num">Views</th><th class="num">Unique</th></tr></thead>
                         <tbody>
                         <?php foreach ($topDocs as $i => $d): ?>
                         <tr>
-                            <td><?= $i + 1 ?></td>
-                            <td><a href="analytics.php?pdf_id=<?= $d['id'] ?>&days=<?= $days ?>"><?= e(mb_substr($d['title'],0,38)) ?></a></td>
-                            <td><?= number_format($d['total_views']) ?></td>
-                            <td><?= number_format($d['unique_visitors']) ?></td>
+                            <td class="muted tabular"><?= $i + 1 ?></td>
+                            <td><a href="analytics.php?pdf_id=<?= (int)$d['id'] ?>&amp;days=<?= $days ?>" class="cell-doc-title" style="max-width:260px" title="<?= e($d['title']) ?>"><?= e($d['title']) ?></a></td>
+                            <td class="num"><?= number_format($d['total_views']) ?></td>
+                            <td class="num"><?= number_format($d['unique_visitors']) ?></td>
                         </tr>
                         <?php endforeach; ?>
                         <?php if (empty($topDocs)): ?><tr><td colspan="4" class="text-center text-muted">No data</td></tr><?php endif; ?>
                         </tbody>
                     </table>
+                    </div>
                 </div>
             </div>
             <?php elseif (!empty($pageViews)): ?>
@@ -253,7 +260,7 @@ $weekdays = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
         <div class="card" style="margin-top:1.5rem">
             <div class="card-header">
                 <h3 class="card-title">Activity Heatmap</h3>
-                <span style="font-size:.8rem;color:#a0aec0">Hour of day vs. day of week · last <?= $days ?> days</span>
+                <span class="text-muted">Hour of day vs. day of week · last <?= $days ?> days</span>
             </div>
             <div class="card-body">
                 <div class="heatmap-wrap">
@@ -290,10 +297,10 @@ $weekdays = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
                     </table>
                 </div>
                 <!-- Legend -->
-                <div style="display:flex;align-items:center;gap:4px;margin-top:.75rem;font-size:.72rem;color:#718096">
+                <div style="display:flex;align-items:center;gap:4px;margin-top:.75rem;font-size:.75rem;color:var(--text-muted)">
                     <span>Less</span>
-                    <?php foreach (['#edf2f7','#bee3f8','#63b3ed','#3182ce','#2b6cb0','#1a365d'] as $c): ?>
-                    <div style="width:14px;height:14px;border-radius:2px;background:<?= $c ?>"></div>
+                    <?php foreach (['var(--bg-subtle)','rgba(99,102,241,.18)','rgba(99,102,241,.34)','rgba(99,102,241,.55)','rgba(99,102,241,.78)','rgba(79,70,229,1)'] as $c): ?>
+                    <div style="width:14px;height:14px;border-radius:3px;background:<?= $c ?>"></div>
                     <?php endforeach; ?>
                     <span>More</span>
                 </div>
@@ -351,7 +358,8 @@ document.addEventListener('DOMContentLoaded', function () {
                     {
                         label: 'Unique Visitors',
                         data: viewsData.map(d => d.unique_visitors),
-                        borderColor: '#10b981',
+                        borderColor: '#94a3b8',
+                        borderDash: [4, 4],
                         backgroundColor: 'transparent',
                         borderWidth: 2,
                         tension: 0.35,
@@ -366,7 +374,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 plugins: { legend: { position: 'top' } },
                 scales: {
                     x: { ticks: { maxTicksLimit: 14, font: { size: 11 } }, grid: { display: false } },
-                    y: { beginAtZero: true, grid: { color: '#f0f4f8' } },
+                    y: { beginAtZero: true, border: { display: false } },
                 },
             },
         });
@@ -375,7 +383,7 @@ document.addEventListener('DOMContentLoaded', function () {
     /* ── Users by role donut ── */
     const rCtx = document.getElementById('rolesChart');
     if (rCtx && rolesData.length) {
-        const roleColors = { admin: '#e53e3e', editor: '#d69e2e', viewer: '#3182ce' };
+        const roleColors = { admin: '#4f46e5', editor: '#0ea5e9', viewer: '#94a3b8' };
         new Chart(rCtx, {
             type: 'doughnut',
             data: {
@@ -409,7 +417,7 @@ document.addEventListener('DOMContentLoaded', function () {
                     backgroundColor: hourlyData.map(h => {
                         const maxV = Math.max(1, ...hourlyData.map(x => x.views));
                         const i = h.views / maxV;
-                        return `rgba(49,130,206,${0.2 + i * 0.8})`;
+                        return `rgba(79,70,229,${0.18 + i * 0.75})`;
                     }),
                     borderRadius: 4,
                 }],
@@ -419,7 +427,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 plugins: { legend: { display: false } },
                 scales: {
                     x: { ticks: { maxTicksLimit: 12, font: { size: 10 } }, grid: { display: false } },
-                    y: { beginAtZero: true, grid: { color: '#f0f4f8' } },
+                    y: { beginAtZero: true, border: { display: false } },
                 },
             },
         });
@@ -440,10 +448,7 @@ document.addEventListener('DOMContentLoaded', function () {
                     data: pageData.map(p => p.views),
                     backgroundColor: pageData.map(p => {
                         const i = p.views / maxV;
-                        if (i >= .8)  return 'rgba(229,62,62,.85)';
-                        if (i >= .55) return 'rgba(214,158,46,.85)';
-                        if (i >= .3)  return 'rgba(56,161,105,.85)';
-                        return 'rgba(49,130,206,.85)';
+                        return `rgba(79,70,229,${0.25 + i * 0.7})`;
                     }),
                     borderRadius: 3,
                 }],

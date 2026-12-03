@@ -5,6 +5,7 @@ require ROOT . '/includes/Auth.php';
 require ROOT . '/includes/PDF.php';
 require ROOT . '/includes/Analytics.php';
 require ROOT . '/includes/helpers.php';
+require_once ROOT . '/admin/partials/ui.php';
 
 $config = bootstrap();
 $auth->requireRole('admin');
@@ -12,13 +13,26 @@ $auth->requireRole('admin');
 $user     = $auth->currentUser();
 $siteName = getSetting('site_name', $config['site_name']);
 $error    = '';
+$errors   = [];   // field => message (shown inline, also returned to AJAX)
 $success  = '';
+
+// Validation rules — mirrored in the HTML attributes below
+const SET_SITE_NAME_MAX = 100;
+const SET_TEXT_MAX      = 255;
+const GA_ID_PATTERN     = '^G-[A-Za-z0-9]{4,20}$';
+const DOMAIN_LIST_PATTERN = '^\s*[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+(\s*,\s*[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+)*\s*,?\s*$';
+
+/** Full http(s) URL check shared by base_url and the OAuth redirect URI. */
+function isHttpUrl(string $v): bool
+{
+    return (bool)filter_var($v, FILTER_VALIDATE_URL) && preg_match('#^https?://#i', $v);
+}
 
 if (isPost()) {
     verifyCsrf();
     $isAjax = strtolower($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '') === 'xmlhttprequest';
 
-    $action = post('_action', 'save');
+    $action = (string)post('_action', 'save');
 
     if ($action === 'take_snapshot') {
         demoTakeSnapshot();
@@ -35,9 +49,9 @@ if (isPost()) {
         $success = 'Cron token regenerated.';
 
     } elseif ($action === 'send_test_email') {
-        $testTo = trim(post('test_email_to')) ?: $user['email'];
+        $testTo = trim((string)post('test_email_to')) ?: $user['email'];
         if (!filter_var($testTo, FILTER_VALIDATE_EMAIL)) {
-            $error = 'Enter a valid email address to send the test to.';
+            $errors['test_email_to'] = 'Enter a valid email address to send the test to.';
         } else {
             $emailData = EmailTemplate::welcomeEmail(['name' => 'there'], $siteName);
             $testHtml = '<p style="background:#eef2ff;border-left:4px solid #4f46e5;padding:10px 14px;border-radius:4px;margin-bottom:16px">This is a <strong>test email</strong> sent from ' . e($siteName) . ' to verify your email configuration.</p>' . $emailData['html'];
@@ -49,76 +63,119 @@ if (isPost()) {
                 $error = 'Failed to send test email: ' . ($result['message'] ?? 'unknown error');
             }
         }
+        if ($errors || $error) formKeep(true, 'send_test_email');
 
-    } else {
-        // Normal save
-        $demoWasEnabled = getSetting('demo_mode', false);
+    } elseif ($action === 'save') {
+        // ── Validate everything first; nothing is saved while a field is invalid ──
+        $siteNameIn = trim((string)post('site_name'));
+        $baseUrlIn  = rtrim(trim((string)post('base_url')), '/');
+        $emailFrom  = trim((string)post('email_from'));
+        $portIn     = trim((string)post('smtp_port', '587'));
+        $gaId       = trim((string)post('ga_measurement_id'));
+        $redirect   = rtrim(trim((string)post('google_redirect_uri')), '/');
+        $domainsIn  = trim((string)post('google_allowed_domains', ''));
 
-        $keys = [
-            'site_name'            => ['string', post('site_name')],
-            'enable_public_view'   => ['boolean', post('enable_public_view', '0')],
-            'analytics_enabled'    => ['boolean', post('analytics_enabled', '0')],
-            'enable_download'      => ['boolean', post('enable_download', '0')],
-            'enable_flipbook'      => ['boolean', post('enable_flipbook', '0')],
-            'default_view'         => ['string',  in_array(post('default_view'), ['pdf','flipbook']) ? post('default_view') : 'pdf'],
-            'ga_measurement_id'    => ['string',  post('ga_measurement_id')],
-            'cloudflare_token'     => ['string',  post('cloudflare_token')],
-            'google_oauth_enabled'   => ['boolean', post('google_oauth_enabled', '0')],
-            'google_client_id'       => ['string',  post('google_client_id')],
-            'google_client_secret'   => ['string',  post('google_client_secret')],
-            'google_redirect_uri'    => ['string',  rtrim(trim(post('google_redirect_uri')), '/')],
-            'google_allowed_domains' => ['json',    array_values(array_filter(array_map('trim', explode(',', post('google_allowed_domains', '')))))],
-            'demo_mode'              => ['boolean', post('demo_mode', '0')],
-            'demo_reset_interval'    => ['integer', max(5, (int)post('demo_reset_interval', 30))],
-            'email_provider'         => ['string',  in_array(post('email_provider'), ['smtp', 'phpmailer', 'null'], true) ? post('email_provider') : 'smtp'],
-            'email_from'             => ['string',  trim(post('email_from'))],
-            'email_from_name'        => ['string',  trim(post('email_from_name'))],
-            'smtp_host'              => ['string',  trim(post('smtp_host'))],
-            'smtp_port'              => ['integer', max(1, (int)post('smtp_port', 587))],
-            'smtp_username'          => ['string',  trim(post('smtp_username'))],
-            'smtp_encryption'        => ['string',  in_array(post('smtp_encryption'), ['tls', 'ssl', 'none']) ? post('smtp_encryption') : 'tls'],
-        ];
-
-        // Only overwrite the stored SMTP password if a new one was actually typed
-        // (the form field is left blank on load so we never echo the secret back).
-        if (post('smtp_password') !== '') {
-            $keys['smtp_password'] = ['string', post('smtp_password')];
+        if ($siteNameIn === '')                              $errors['site_name'] = 'Site name is required.';
+        elseif (mb_strlen($siteNameIn) > SET_SITE_NAME_MAX)  $errors['site_name'] = 'Site name must be ' . SET_SITE_NAME_MAX . ' characters or fewer.';
+        if ($baseUrlIn !== '' && !isHttpUrl($baseUrlIn))     $errors['base_url'] = 'Base URL must be a full http:// or https:// URL.';
+        if ($emailFrom !== '' && (!filter_var($emailFrom, FILTER_VALIDATE_EMAIL) || strlen($emailFrom) > 191)) {
+            $errors['email_from'] = 'Enter a valid sender address, e.g. noreply@yourdomain.com.';
+        }
+        if (mb_strlen(trim((string)post('email_from_name'))) > SET_SITE_NAME_MAX) $errors['email_from_name'] = 'Sender name must be ' . SET_SITE_NAME_MAX . ' characters or fewer.';
+        if (mb_strlen(trim((string)post('smtp_host'))) > SET_TEXT_MAX)  $errors['smtp_host'] = 'SMTP host is too long.';
+        if (!ctype_digit($portIn) || (int)$portIn < 1 || (int)$portIn > 65535) $errors['smtp_port'] = 'Port must be a whole number between 1 and 65535.';
+        if (mb_strlen(trim((string)post('smtp_username'))) > SET_TEXT_MAX) $errors['smtp_username'] = 'SMTP username is too long.';
+        if ($gaId !== '' && !preg_match('/' . GA_ID_PATTERN . '/', $gaId)) $errors['ga_measurement_id'] = 'A GA4 measurement ID looks like G-XXXXXXXXXX.';
+        if (mb_strlen(trim((string)post('cloudflare_token'))) > SET_TEXT_MAX) $errors['cloudflare_token'] = 'Token is too long.';
+        if (mb_strlen(trim((string)post('google_client_id'))) > SET_TEXT_MAX) $errors['google_client_id'] = 'Client ID is too long.';
+        if ($redirect !== '' && !isHttpUrl($redirect))      $errors['google_redirect_uri'] = 'Redirect URI must be a full http:// or https:// URL.';
+        if ($domainsIn !== '' && !preg_match('/' . DOMAIN_LIST_PATTERN . '/', $domainsIn)) {
+            $errors['google_allowed_domains'] = 'Use domain names separated by commas, e.g. example.com, example.org.';
+        }
+        if (post('google_oauth_enabled') && trim((string)post('google_client_id')) === '') {
+            $errors['google_client_id'] = 'Client ID is required when Google sign-in is enabled.';
         }
 
-        foreach ($keys as $key => [$type, $value]) {
-            setSetting($key, $value, $type);
-        }
+        if ($errors) {
+            formKeep(true, 'save');
+        } else {
+            // Normal save
+            $demoWasEnabled = getSetting('demo_mode', false);
 
-        // Also update base_url in config file if changed
-        $newBaseUrl = rtrim(trim(post('base_url')), '/');
-        if ($newBaseUrl) {
-            if (filter_var($newBaseUrl, FILTER_VALIDATE_URL) && preg_match('#^https?://#i', $newBaseUrl)) {
+            $keys = [
+                'site_name'            => ['string', $siteNameIn],
+                'enable_public_view'   => ['boolean', post('enable_public_view', '0')],
+                'analytics_enabled'    => ['boolean', post('analytics_enabled', '0')],
+                'enable_download'      => ['boolean', post('enable_download', '0')],
+                'enable_flipbook'      => ['boolean', post('enable_flipbook', '0')],
+                'default_view'         => ['string',  in_array(post('default_view'), ['pdf','flipbook']) ? post('default_view') : 'pdf'],
+                'ga_measurement_id'    => ['string',  $gaId],
+                'cloudflare_token'     => ['string',  trim((string)post('cloudflare_token'))],
+                'google_oauth_enabled'   => ['boolean', post('google_oauth_enabled', '0')],
+                'google_client_id'       => ['string',  trim((string)post('google_client_id'))],
+                'google_redirect_uri'    => ['string',  $redirect],
+                'google_allowed_domains' => ['json',    array_values(array_filter(array_map('trim', explode(',', $domainsIn))))],
+                'demo_mode'              => ['boolean', post('demo_mode', '0')],
+                'demo_reset_interval'    => ['integer', max(5, (int)post('demo_reset_interval', 30))],
+                'email_provider'         => ['string',  in_array(post('email_provider'), ['smtp', 'phpmailer', 'null'], true) ? post('email_provider') : 'smtp'],
+                'email_from'             => ['string',  $emailFrom],
+                'email_from_name'        => ['string',  trim((string)post('email_from_name'))],
+                'smtp_host'              => ['string',  trim((string)post('smtp_host'))],
+                'smtp_port'              => ['integer', (int)$portIn],
+                'smtp_username'          => ['string',  trim((string)post('smtp_username'))],
+                'smtp_encryption'        => ['string',  in_array(post('smtp_encryption'), ['tls', 'ssl', 'none']) ? post('smtp_encryption') : 'tls'],
+            ];
+
+            // Only overwrite the stored SMTP password if a new one was actually typed
+            // (the form field is left blank on load so we never echo the secret back).
+            if (post('smtp_password') !== '') {
+                $keys['smtp_password'] = ['string', post('smtp_password')];
+            }
+            // Same for the Google client secret (no longer echoed into the page)
+            if (post('google_client_secret') !== '') {
+                $keys['google_client_secret'] = ['string', post('google_client_secret')];
+            }
+
+            foreach ($keys as $key => [$type, $value]) {
+                setSetting($key, $value, $type);
+            }
+
+            // Also update base_url in config file if changed
+            if ($baseUrlIn !== '' && $baseUrlIn !== rtrim((string)$config['base_url'], '/')) {
                 require_once ROOT . '/includes/Installer.php';
                 $appConfig = file_get_contents(ROOT . '/config/app.php');
-                $appConfig = Installer::setConfigValue($appConfig, 'base_url', $newBaseUrl);
+                $appConfig = Installer::setConfigValue($appConfig, 'base_url', $baseUrlIn);
                 Installer::atomicWrite(ROOT . '/config/app.php', $appConfig);
-            } else {
-                $error = 'Base URL must be a full http(s):// URL — other settings were saved.';
+                $config['base_url'] = $baseUrlIn;
             }
-        }
 
-        // Demo mode just activated: init state
-        if (!$demoWasEnabled && post('demo_mode')) {
-            setSetting('demo_activated_at', time(), 'integer');
-            setSetting('demo_last_reset_at', time(), 'integer');
-            if (!getSetting('demo_cron_token', '')) {
-                setSetting('demo_cron_token', bin2hex(random_bytes(24)), 'string');
+            // Demo mode just activated: init state
+            if (!$demoWasEnabled && post('demo_mode')) {
+                setSetting('demo_activated_at', time(), 'integer');
+                setSetting('demo_last_reset_at', time(), 'integer');
+                if (!getSetting('demo_cron_token', '')) {
+                    setSetting('demo_cron_token', bin2hex(random_bytes(24)), 'string');
+                }
+                demoTakeSnapshot();
+                $success = 'Settings saved. Demo mode activated and snapshot taken.';
+            } else {
+                $success = 'Settings saved.';
             }
-            demoTakeSnapshot();
-            $success = 'Settings saved. Demo mode activated and snapshot taken.';
-        } else {
-            $success = 'Settings saved.';
+            $siteName = getSetting('site_name', $config['site_name']);
         }
+    } else {
+        $error = 'Unknown request — please reload the page and try again.';
+    }
+
+    if ($errors && !$error) {
+        $error = count($errors) === 1 ? reset($errors) : 'Please fix the ' . count($errors) . ' highlighted fields — nothing was saved.';
     }
 
     if ($isAjax) {
         header('Content-Type: application/json');
-        echo json_encode(['success' => !$error, 'message' => $error ?: $success, 'reload' => !$error]);
+        $resp = ['success' => !$error, 'message' => $error ?: $success, 'reload' => !$error];
+        if ($errors) $resp['errors'] = $errors;
+        echo json_encode($resp);
         exit;
     }
 }
@@ -129,7 +186,7 @@ $settings = [
     'enable_public_view'   => getSetting('enable_public_view', true),
     'analytics_enabled'    => getSetting('analytics_enabled', true),
     'enable_download'      => getSetting('enable_download', true),
-    'enable_flipbook'      => getSetting('enable_flipbook', false),
+    'enable_flipbook'      => getSetting('enable_flipbook', true),
     'default_view'         => getSetting('default_view', 'pdf'),
     'ga_measurement_id'    => getSetting('ga_measurement_id', ''),
     'cloudflare_token'     => getSetting('cloudflare_token', ''),
@@ -156,6 +213,26 @@ $settings = [
 $googleDomains = implode(', ', (array)($settings['google_allowed_domains'] ?? []));
 $phpMailerAvailable = PHPMailerEmailProvider::isAvailable();
 
+// Values shown in the form: what was submitted after a failed save, else stored
+$v = [];
+foreach (['site_name', 'ga_measurement_id', 'cloudflare_token', 'google_client_id', 'google_redirect_uri',
+          'email_provider', 'email_from', 'email_from_name', 'smtp_host', 'smtp_port', 'smtp_username',
+          'smtp_encryption', 'default_view', 'demo_reset_interval'] as $k) {
+    $v[$k] = (string)old($k, (string)$settings[$k], 'save');
+}
+$v['base_url']               = (string)old('base_url', (string)$config['base_url'], 'save');
+$v['google_allowed_domains'] = (string)old('google_allowed_domains', $googleDomains, 'save');
+foreach (['enable_public_view', 'analytics_enabled', 'enable_download', 'enable_flipbook', 'google_oauth_enabled', 'demo_mode'] as $k) {
+    $v[$k] = oldChecked($k, (bool)$settings[$k], 'save');
+}
+
+/** data-server-error attribute for a field that failed server validation. */
+function serr(string $name): string
+{
+    global $errors;
+    return isset($errors[$name]) ? ' data-server-error="' . e($errors[$name]) . '"' : '';
+}
+
 // Demo mode computed values
 $demoNextReset = 0;
 if ($settings['demo_mode'] && $settings['demo_reset_interval'] > 0 && $settings['demo_last_reset_at']) {
@@ -172,7 +249,19 @@ $demoCronPhpCmd = 'php ' . ROOT . '/cron.php';
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Settings — <?= e($siteName) ?></title>
     <link rel="stylesheet" href="../<?= asset('assets/css/admin.css') ?>">
+    <script src="../<?= asset('assets/js/admin-validate.js') ?>" defer></script>
     <script src="../<?= asset('assets/js/admin-ajax.js') ?>" defer></script>
+    <style>
+        .demo-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 1px; background: var(--border); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; margin: 1rem 0; }
+        .demo-stats > div { background: var(--bg-secondary); padding: .625rem .875rem; }
+        .demo-stats .k { font-size: .6875rem; font-weight: 600; text-transform: uppercase; letter-spacing: .05em; color: var(--text-muted); }
+        .demo-stats .v { font-size: .875rem; font-weight: 600; color: var(--text); margin-top: .125rem; font-variant-numeric: tabular-nums; }
+        .code-row { display: flex; gap: .5rem; align-items: stretch; margin-bottom: .75rem; }
+        .code-row code { flex: 1; min-width: 0; display: block; padding: .5rem .625rem; font-size: .75rem; word-break: break-all; background: var(--bg-secondary); }
+        .code-label { font-size: .75rem; color: var(--text-muted); margin-bottom: .25rem; }
+        .test-email-row { display: flex; gap: .5rem; align-items: flex-start; flex-wrap: wrap; }
+        .test-email-row .form-group { flex: 1 1 220px; margin: 0; }
+    </style>
 </head>
 <body class="admin-layout">
 
@@ -182,348 +271,331 @@ $demoCronPhpCmd = 'php ' . ROOT . '/cron.php';
     <?php require ROOT . '/admin/partials/topbar.php'; ?>
 
     <div class="admin-content">
-        <div class="page-header">
-            <div><h1>Settings</h1></div>
-        </div>
+        <?= pageHeader('Settings', 'Site identity, viewer behaviour, analytics, email delivery and sign-in.') ?>
 
-        <?php if ($error): ?><div class="alert alert-error"><?= e($error) ?></div><?php endif; ?>
-        <?php if ($success): ?><div class="alert alert-success"><?= e($success) ?></div><?php endif; ?>
+        <?php if ($error && !$errors): ?><?= alertBox('error', $error) ?><?php endif; ?>
+        <?php if ($errors): ?><?= alertBox('error', count($errors) === 1 ? 'Please fix the highlighted field — nothing was saved.' : 'Please fix the ' . count($errors) . ' highlighted fields — nothing was saved.') ?><?php endif; ?>
+        <?php if ($success): ?><?= alertBox('success', $success) ?><?php endif; ?>
 
-        <form method="POST" style="max-width:700px" data-ajax>
+        <!-- Test email lives visually inside the Email section; its controls belong to this form -->
+        <form method="POST" id="testEmailForm" data-ajax>
+            <?= csrfField() ?>
+            <input type="hidden" name="_action" value="send_test_email">
+        </form>
+
+        <div class="settings-layout">
+        <nav class="section-nav" aria-label="Settings sections">
+            <div class="section-nav-title">On this page</div>
+            <a href="#sec-general"><?= icon('home', 15) ?>General</a>
+            <a href="#sec-viewer"><?= icon('eye', 15) ?>Viewer</a>
+            <a href="#sec-analytics"><?= icon('chart', 15) ?>Analytics</a>
+            <a href="#sec-email"><?= icon('mail', 15) ?>Email delivery</a>
+            <a href="#sec-google"><?= icon('key', 15) ?>Google sign-in</a>
+            <a href="#sec-demo"><?= icon('clock', 15) ?>Demo mode</a>
+        </nav>
+        <div>
+        <form method="POST" data-ajax data-dirty-track id="settingsForm">
             <?= csrfField() ?>
             <!-- Default button for implicit submission (Enter key). Without it the
                  first submit button in the form — "Take Snapshot Now" — was used,
                  so pressing Enter in any field took a demo snapshot instead of saving. -->
             <button type="submit" name="_action" value="save" hidden tabindex="-1" aria-hidden="true"></button>
 
-            <!-- Site Settings -->
-            <div class="card" style="margin-bottom:1.5rem">
-                <div class="card-header"><h3 class="card-title">Site Settings</h3></div>
-                <div class="card-body">
-                    <div class="form-group">
-                        <label class="form-label">Site Name</label>
-                        <input type="text" name="site_name" class="form-control" value="<?= e($settings['site_name']) ?>" required>
-                    </div>
-                    <div class="form-group">
-                        <label class="form-label">Base URL (no trailing slash)</label>
-                        <input type="url" name="base_url" class="form-control" value="<?= e($config['base_url']) ?>">
-                        <small class="text-muted">Changing this updates config/app.php directly.</small>
-                    </div>
+            <!-- General -->
+            <section class="settings-section" id="sec-general">
+                <div class="settings-section-info">
+                    <h2>General</h2>
+                    <p>Your site&rsquo;s name and the public address used in links, emails and share URLs.</p>
                 </div>
-            </div>
-
-            <!-- Viewer Settings -->
-            <div class="card" style="margin-bottom:1.5rem">
-                <div class="card-header"><h3 class="card-title">Viewer Settings</h3></div>
-                <div class="card-body">
-                    <div class="form-group">
-                        <label class="toggle-label">
-                            <input type="checkbox" name="enable_public_view" value="1" <?= $settings['enable_public_view']?'checked':'' ?>>
-                            <span>Allow Public Viewing (no login required)</span>
-                        </label>
-                    </div>
-                    <div class="form-group">
-                        <label class="toggle-label">
-                            <input type="checkbox" name="enable_download" value="1" <?= $settings['enable_download']?'checked':'' ?>>
-                            <span>Enable PDF Download Button</span>
-                        </label>
-                    </div>
-                    <div class="form-group">
-                        <label class="toggle-label">
-                            <input type="checkbox" name="enable_flipbook" value="1" <?= $settings['enable_flipbook']?'checked':'' ?>>
-                            <span>Enable Flipbook Mode</span>
-                        </label>
-                    </div>
-                    <div class="form-group">
-                        <label class="form-label">Default View Mode</label>
-                        <div style="display:flex;gap:1rem;margin-top:.35rem">
-                            <label style="display:flex;align-items:center;gap:.5rem;cursor:pointer">
-                                <input type="radio" name="default_view" value="pdf"
-                                       <?= $settings['default_view']==='pdf'?'checked':'' ?>>
-                                <span>
-                                    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" width="15" height="15" style="vertical-align:middle"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
-                                    PDF Viewer (default)
-                                </span>
-                            </label>
-                            <label style="display:flex;align-items:center;gap:.5rem;cursor:pointer">
-                                <input type="radio" name="default_view" value="flipbook"
-                                       <?= $settings['default_view']==='flipbook'?'checked':'' ?>>
-                                <span>
-                                    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" width="15" height="15" style="vertical-align:middle"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.746 0 3.332.477 4.5 1.253v13C19.832 18.477 18.246 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"/></svg>
-                                    Flipbook (auto-open on load)
-                                </span>
-                            </label>
+                <div class="settings-section-body">
+                    <div class="card"><div class="card-body">
+                        <div class="form-group">
+                            <label class="form-label" for="site_name">Site name<?= reqMark() ?></label>
+                            <input type="text" name="site_name" id="site_name" class="form-control" required maxlength="<?= SET_SITE_NAME_MAX ?>" data-counter
+                                   value="<?= e($v['site_name']) ?>"<?= serr('site_name') ?>>
                         </div>
-                        <small class="text-muted" style="margin-top:.35rem;display:block">Requires Flipbook Mode to be enabled for the Flipbook option to take effect.</small>
-                    </div>
+                        <div class="form-group">
+                            <label class="form-label" for="base_url">Base URL</label>
+                            <input type="url" name="base_url" id="base_url" class="form-control" placeholder="https://docs.example.com" maxlength="255"
+                                   value="<?= e($v['base_url']) ?>"<?= serr('base_url') ?>>
+                            <small class="form-hint">Full URL without a trailing slash. Saving a new value updates <code>config/app.php</code>.</small>
+                        </div>
+                    </div></div>
                 </div>
-            </div>
+            </section>
+
+            <!-- Viewer -->
+            <section class="settings-section" id="sec-viewer">
+                <div class="settings-section-info">
+                    <h2>Viewer</h2>
+                    <p>What visitors can do when they open a document.</p>
+                </div>
+                <div class="settings-section-body">
+                    <div class="card"><div class="card-body">
+                        <div class="toggle-row">
+                            <div class="toggle-row-text"><div class="toggle-row-title">Public viewing</div><div class="toggle-row-desc">Anyone with the link can read public documents without signing in.</div></div>
+                            <label class="toggle-label"><input type="checkbox" name="enable_public_view" value="1" aria-label="Public viewing" <?= $v['enable_public_view'] ? 'checked' : '' ?>></label>
+                        </div>
+                        <div class="toggle-row">
+                            <div class="toggle-row-text"><div class="toggle-row-title">Download button</div><div class="toggle-row-desc">Show a download button in the viewer (documents can still turn it off).</div></div>
+                            <label class="toggle-label"><input type="checkbox" name="enable_download" value="1" aria-label="Download button" <?= $v['enable_download'] ? 'checked' : '' ?>></label>
+                        </div>
+                        <div class="toggle-row">
+                            <div class="toggle-row-text"><div class="toggle-row-title">Flipbook mode</div><div class="toggle-row-desc">Let visitors switch to a page-turning flipbook view.</div></div>
+                            <label class="toggle-label"><input type="checkbox" name="enable_flipbook" value="1" aria-label="Flipbook mode" <?= $v['enable_flipbook'] ? 'checked' : '' ?>></label>
+                        </div>
+                        <hr class="section-divider">
+                        <div class="form-group">
+                            <span class="form-label" id="defaultViewLabel">Default view when a document opens</span>
+                            <div class="choice-group" role="radiogroup" aria-labelledby="defaultViewLabel">
+                                <label class="choice-card"><input type="radio" name="default_view" value="pdf" <?= $v['default_view'] === 'pdf' ? 'checked' : '' ?>><?= icon('document', 16) ?>PDF viewer</label>
+                                <label class="choice-card"><input type="radio" name="default_view" value="flipbook" <?= $v['default_view'] === 'flipbook' ? 'checked' : '' ?>><?= icon('book', 16) ?>Flipbook</label>
+                            </div>
+                            <small class="form-hint">Flipbook only takes effect while Flipbook mode is enabled.</small>
+                        </div>
+                    </div></div>
+                </div>
+            </section>
 
             <!-- Analytics -->
-            <div class="card" style="margin-bottom:1.5rem">
-                <div class="card-header"><h3 class="card-title">Analytics</h3></div>
-                <div class="card-body">
-                    <div class="form-group">
-                        <label class="toggle-label">
-                            <input type="checkbox" name="analytics_enabled" value="1" <?= $settings['analytics_enabled']?'checked':'' ?>>
-                            <span>Enable Built-in Analytics</span>
-                        </label>
-                    </div>
-                    <div class="form-group">
-                        <label class="form-label">Google Analytics 4 Measurement ID</label>
-                        <input type="text" name="ga_measurement_id" class="form-control" placeholder="G-XXXXXXXXXX" value="<?= e($settings['ga_measurement_id']) ?>">
-                    </div>
-                    <div class="form-group">
-                        <label class="form-label">Cloudflare Analytics Token</label>
-                        <input type="text" name="cloudflare_token" class="form-control" placeholder="Optional" value="<?= e($settings['cloudflare_token']) ?>">
-                    </div>
+            <section class="settings-section" id="sec-analytics">
+                <div class="settings-section-info">
+                    <h2>Analytics</h2>
+                    <p>Built-in visit and page tracking, plus optional third-party analytics.</p>
                 </div>
-            </div>
+                <div class="settings-section-body">
+                    <div class="card"><div class="card-body">
+                        <div class="toggle-row">
+                            <div class="toggle-row-text"><div class="toggle-row-title">Built-in analytics</div><div class="toggle-row-desc">Record visits and page views for the Analytics and Reports pages.</div></div>
+                            <label class="toggle-label"><input type="checkbox" name="analytics_enabled" value="1" aria-label="Built-in analytics" <?= $v['analytics_enabled'] ? 'checked' : '' ?>></label>
+                        </div>
+                        <hr class="section-divider">
+                        <div class="grid-2">
+                            <div class="form-group">
+                                <label class="form-label" for="ga_measurement_id">Google Analytics 4 ID<span class="optional">(optional)</span></label>
+                                <input type="text" name="ga_measurement_id" id="ga_measurement_id" class="form-control mono" placeholder="G-XXXXXXXXXX"
+                                       pattern="<?= e(GA_ID_PATTERN) ?>" data-msg-pattern="A GA4 measurement ID looks like G-XXXXXXXXXX." autocapitalize="characters" spellcheck="false"
+                                       value="<?= e($v['ga_measurement_id']) ?>"<?= serr('ga_measurement_id') ?>>
+                            </div>
+                            <div class="form-group">
+                                <label class="form-label" for="cloudflare_token">Cloudflare Web Analytics token<span class="optional">(optional)</span></label>
+                                <input type="text" name="cloudflare_token" id="cloudflare_token" class="form-control mono" maxlength="<?= SET_TEXT_MAX ?>" spellcheck="false"
+                                       value="<?= e($v['cloudflare_token']) ?>"<?= serr('cloudflare_token') ?>>
+                            </div>
+                        </div>
+                    </div></div>
+                </div>
+            </section>
 
-            <!-- Email / SMTP -->
-            <div class="card" style="margin-bottom:1.5rem">
-                <div class="card-header"><h3 class="card-title">Email / SMTP</h3></div>
-                <div class="card-body">
-                    <div class="form-group">
-                        <label class="form-label">Delivery Method</label>
-                        <select name="email_provider" class="form-control">
-                            <option value="smtp" <?= $settings['email_provider'] === 'smtp' ? 'selected' : '' ?>>SMTP — built-in client</option>
-                            <option value="phpmailer" <?= $settings['email_provider'] === 'phpmailer' ? 'selected' : '' ?>>PHPMailer (SMTP)<?= $phpMailerAvailable ? ' — recommended' : ' — not installed' ?></option>
-                            <option value="null" <?= $settings['email_provider'] === 'null' ? 'selected' : '' ?>>Disabled — log only (development/demo)</option>
-                        </select>
-                        <small class="text-muted">"Log only" writes emails to a local file instead of sending them — useful for testing without a mail server.
-                            PHPMailer uses the same SMTP settings below<?= $phpMailerAvailable ? '' : ' (run <code>composer install</code> to enable it; until then the built-in client is used)' ?>.</small>
-                    </div>
-                    <div class="grid-2">
-                        <div class="form-group">
-                            <label class="form-label">From Email Address</label>
-                            <input type="email" name="email_from" class="form-control" placeholder="noreply@yourdomain.com" value="<?= e($settings['email_from']) ?>">
-                        </div>
-                        <div class="form-group">
-                            <label class="form-label">From Name</label>
-                            <input type="text" name="email_from_name" class="form-control" placeholder="<?= e($siteName) ?>" value="<?= e($settings['email_from_name']) ?>">
-                        </div>
-                    </div>
-                    <div class="grid-2">
-                        <div class="form-group">
-                            <label class="form-label">SMTP Host</label>
-                            <input type="text" name="smtp_host" class="form-control" placeholder="smtp.mailtrap.io" value="<?= e($settings['smtp_host']) ?>">
-                        </div>
-                        <div class="form-group">
-                            <label class="form-label">SMTP Port</label>
-                            <input type="number" name="smtp_port" class="form-control" value="<?= (int)$settings['smtp_port'] ?>">
-                        </div>
-                    </div>
-                    <div class="grid-2">
-                        <div class="form-group">
-                            <label class="form-label">SMTP Username</label>
-                            <input type="text" name="smtp_username" class="form-control" value="<?= e($settings['smtp_username']) ?>">
-                        </div>
-                        <div class="form-group">
-                            <label class="form-label">SMTP Password</label>
-                            <input type="password" name="smtp_password" class="form-control" placeholder="<?= $settings['smtp_has_password'] ? '••••••••  (leave blank to keep)' : '' ?>">
-                        </div>
-                    </div>
-                    <div class="form-group">
-                        <label class="form-label">Encryption</label>
-                        <select name="smtp_encryption" class="form-control" style="max-width:200px">
-                            <option value="tls" <?= $settings['smtp_encryption'] === 'tls' ? 'selected' : '' ?>>TLS (STARTTLS)</option>
-                            <option value="ssl" <?= $settings['smtp_encryption'] === 'ssl' ? 'selected' : '' ?>>SSL</option>
-                            <option value="none" <?= $settings['smtp_encryption'] === 'none' ? 'selected' : '' ?>>None</option>
-                        </select>
-                    </div>
+            <!-- Email -->
+            <section class="settings-section" id="sec-email">
+                <div class="settings-section-info">
+                    <h2>Email delivery</h2>
+                    <p>Used for invitations, password resets and notifications. Save your changes, then send a test message.</p>
                 </div>
-            </div>
+                <div class="settings-section-body">
+                    <div class="card"><div class="card-body">
+                        <div class="form-group">
+                            <label class="form-label" for="email_provider">Delivery method</label>
+                            <select name="email_provider" id="email_provider" class="form-control">
+                                <option value="smtp"<?= selectedIf($v['email_provider'], 'smtp') ?>>SMTP — built-in client</option>
+                                <option value="phpmailer"<?= selectedIf($v['email_provider'], 'phpmailer') ?>>PHPMailer (SMTP)<?= $phpMailerAvailable ? ' — recommended' : ' — not installed' ?></option>
+                                <option value="null"<?= selectedIf($v['email_provider'], 'null') ?>>Disabled — log only (development / demo)</option>
+                            </select>
+                            <small class="form-hint">&ldquo;Log only&rdquo; writes emails to a local file instead of sending them.
+                                PHPMailer uses the SMTP settings below<?= $phpMailerAvailable ? '' : ' (run <code>composer install</code> to enable it; until then the built-in client is used)' ?>.</small>
+                        </div>
+                        <div class="grid-2">
+                            <div class="form-group">
+                                <label class="form-label" for="email_from">From address</label>
+                                <input type="email" name="email_from" id="email_from" class="form-control" placeholder="noreply@yourdomain.com" maxlength="191"
+                                       value="<?= e($v['email_from']) ?>"<?= serr('email_from') ?>>
+                            </div>
+                            <div class="form-group">
+                                <label class="form-label" for="email_from_name">From name</label>
+                                <input type="text" name="email_from_name" id="email_from_name" class="form-control" placeholder="<?= e($siteName) ?>" maxlength="<?= SET_SITE_NAME_MAX ?>"
+                                       value="<?= e($v['email_from_name']) ?>"<?= serr('email_from_name') ?>>
+                            </div>
+                        </div>
+                        <hr class="section-divider">
+                        <div class="form-section-title">SMTP server</div>
+                        <div class="grid-2">
+                            <div class="form-group">
+                                <label class="form-label" for="smtp_host">Host</label>
+                                <input type="text" name="smtp_host" id="smtp_host" class="form-control" placeholder="smtp.mailtrap.io" maxlength="<?= SET_TEXT_MAX ?>" spellcheck="false" autocapitalize="off"
+                                       value="<?= e($v['smtp_host']) ?>"<?= serr('smtp_host') ?>>
+                            </div>
+                            <div class="form-group">
+                                <label class="form-label" for="smtp_port">Port</label>
+                                <input type="number" name="smtp_port" id="smtp_port" class="form-control" min="1" max="65535" step="1" inputmode="numeric" required
+                                       value="<?= e($v['smtp_port']) ?>"<?= serr('smtp_port') ?>>
+                                <small class="form-hint">Usually 587 (TLS) or 465 (SSL).</small>
+                            </div>
+                        </div>
+                        <div class="grid-2">
+                            <div class="form-group">
+                                <label class="form-label" for="smtp_username">Username</label>
+                                <input type="text" name="smtp_username" id="smtp_username" class="form-control" maxlength="<?= SET_TEXT_MAX ?>" autocomplete="off" spellcheck="false" autocapitalize="off"
+                                       value="<?= e($v['smtp_username']) ?>"<?= serr('smtp_username') ?>>
+                            </div>
+                            <div class="form-group">
+                                <label class="form-label" for="smtp_password">Password</label>
+                                <input type="password" name="smtp_password" id="smtp_password" class="form-control" autocomplete="new-password" placeholder="<?= $settings['smtp_has_password'] ? '••••••••  (leave blank to keep)' : '' ?>">
+                            </div>
+                        </div>
+                        <div class="form-group">
+                            <label class="form-label" for="smtp_encryption">Encryption</label>
+                            <select name="smtp_encryption" id="smtp_encryption" class="form-control" style="max-width:220px">
+                                <option value="tls"<?= selectedIf($v['smtp_encryption'], 'tls') ?>>TLS (STARTTLS)</option>
+                                <option value="ssl"<?= selectedIf($v['smtp_encryption'], 'ssl') ?>>SSL</option>
+                                <option value="none"<?= selectedIf($v['smtp_encryption'], 'none') ?>>None</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="card-footer" style="justify-content:flex-start">
+                        <div class="test-email-row" style="width:100%">
+                            <div class="form-group">
+                                <label class="sr-only" for="test_email_to">Send a test email to</label>
+                                <input type="email" name="test_email_to" id="test_email_to" form="testEmailForm" class="form-control" maxlength="191"
+                                       placeholder="Send a test to <?= e($user['email']) ?>" value="<?= e(old('test_email_to', '', 'send_test_email')) ?>"<?= serr('test_email_to') ?>>
+                            </div>
+                            <button type="submit" form="testEmailForm" class="btn btn-outline"><?= icon('mail', 16) ?>Send test email</button>
+                        </div>
+                    </div></div>
+                </div>
+            </section>
 
             <!-- Google OAuth -->
-            <div class="card" style="margin-bottom:1.5rem">
-                <div class="card-header"><h3 class="card-title">Google OAuth2 Login</h3></div>
-                <div class="card-body">
-                    <div class="form-group">
-                        <label class="toggle-label">
-                            <input type="checkbox" name="google_oauth_enabled" value="1" <?= $settings['google_oauth_enabled']?'checked':'' ?>>
-                            <span>Enable Google Sign-In</span>
-                        </label>
-                    </div>
-                    <div class="form-group">
-                        <label class="form-label">Google Client ID</label>
-                        <input type="text" name="google_client_id" class="form-control" value="<?= e($settings['google_client_id']) ?>">
-                    </div>
-                    <div class="form-group">
-                        <label class="form-label">Google Client Secret</label>
-                        <input type="password" name="google_client_secret" class="form-control" value="<?= e($settings['google_client_secret']) ?>">
-                    </div>
-                    <div class="form-group">
-                        <label class="form-label">OAuth2 Redirect URI</label>
-                        <input type="url" name="google_redirect_uri" class="form-control" value="<?= e($settings['google_redirect_uri']) ?>">
-                        <small class="text-muted">Copy this URL into your Google Cloud Console → Authorized redirect URIs.</small>
-                    </div>
-                    <div class="form-group">
-                        <label class="form-label">Allowed Email Domains (comma-separated, empty = all)</label>
-                        <input type="text" name="google_allowed_domains" class="form-control" placeholder="senthilnasa.me, example.com" value="<?= e($googleDomains) ?>">
-                    </div>
+            <section class="settings-section" id="sec-google">
+                <div class="settings-section-info">
+                    <h2>Google sign-in</h2>
+                    <p>Let team members sign in with their Google account. Create OAuth credentials in the Google Cloud Console.</p>
                 </div>
-            </div>
+                <div class="settings-section-body">
+                    <div class="card"><div class="card-body">
+                        <div class="toggle-row">
+                            <div class="toggle-row-text"><div class="toggle-row-title">Enable Google sign-in</div><div class="toggle-row-desc">Shows &ldquo;Continue with Google&rdquo; on the login page.</div></div>
+                            <label class="toggle-label"><input type="checkbox" name="google_oauth_enabled" id="google_oauth_enabled" value="1" aria-label="Enable Google sign-in" <?= $v['google_oauth_enabled'] ? 'checked' : '' ?>></label>
+                        </div>
+                        <hr class="section-divider">
+                        <div class="form-group">
+                            <label class="form-label" for="google_client_id">Client ID</label>
+                            <input type="text" name="google_client_id" id="google_client_id" class="form-control mono" maxlength="<?= SET_TEXT_MAX ?>" spellcheck="false" autocapitalize="off"
+                                   data-required-if="#google_oauth_enabled" data-msg-required="Client ID is required when Google sign-in is enabled."
+                                   value="<?= e($v['google_client_id']) ?>"<?= serr('google_client_id') ?>>
+                        </div>
+                        <div class="form-group">
+                            <label class="form-label" for="google_client_secret">Client secret</label>
+                            <input type="password" name="google_client_secret" id="google_client_secret" class="form-control" autocomplete="new-password" placeholder="<?= $settings['google_client_secret'] !== '' ? '••••••••  (leave blank to keep)' : '' ?>">
+                        </div>
+                        <div class="form-group">
+                            <label class="form-label" for="google_redirect_uri">Authorized redirect URI</label>
+                            <input type="url" name="google_redirect_uri" id="google_redirect_uri" class="form-control mono" maxlength="<?= SET_TEXT_MAX ?>"
+                                   value="<?= e($v['google_redirect_uri']) ?>"<?= serr('google_redirect_uri') ?>>
+                            <small class="form-hint">Copy this into Google Cloud Console &rarr; Credentials &rarr; Authorized redirect URIs.</small>
+                        </div>
+                        <div class="form-group">
+                            <label class="form-label" for="google_allowed_domains">Allowed email domains<span class="optional">(optional)</span></label>
+                            <input type="text" name="google_allowed_domains" id="google_allowed_domains" class="form-control" placeholder="example.com, example.org"
+                                   pattern="<?= e(DOMAIN_LIST_PATTERN) ?>" data-msg-pattern="Use domain names separated by commas, e.g. example.com, example.org."
+                                   value="<?= e($v['google_allowed_domains']) ?>"<?= serr('google_allowed_domains') ?>>
+                            <small class="form-hint">Comma-separated. Leave empty to allow any Google account.</small>
+                        </div>
+                    </div></div>
+                </div>
+            </section>
 
             <!-- Demo Mode -->
-            <div class="card" style="margin-bottom:1.5rem">
-                <div class="card-header">
-                    <h3 class="card-title">Demo / Test Mode</h3>
-                    <?php if ($settings['demo_mode']): ?>
-                    <span style="background:#f59e0b20;color:#f59e0b;border:1px solid #f59e0b40;border-radius:6px;padding:.2rem .65rem;font-size:.75rem;font-weight:700;letter-spacing:.04em">ACTIVE</span>
-                    <?php endif; ?>
+            <section class="settings-section" id="sec-demo">
+                <div class="settings-section-info">
+                    <h2>Demo mode</h2>
+                    <p>For public demos: shows demo credentials on the login page and periodically restores settings to a saved snapshot.</p>
+                    <?php if ($settings['demo_mode']): ?><span class="badge badge-warning badge-dot">Active</span><?php endif; ?>
                 </div>
-                <div class="card-body">
-
-                    <?php if ($settings['demo_mode']): ?>
-                    <div class="alert" style="background:#f59e0b15;border:1px solid #f59e0b40;color:#fbbf24;margin-bottom:1.25rem;border-radius:8px;padding:.75rem 1rem;font-size:.88rem">
-                        <strong>Demo mode is active.</strong> Settings will auto-reset to the snapshot every
-                        <?= $settings['demo_reset_interval'] ?> minute<?= $settings['demo_reset_interval'] != 1 ? 's' : '' ?>.
-                        Visitors can freely change settings — they will be restored automatically.
-                    </div>
-                    <?php endif; ?>
-
-                    <div class="form-group">
-                        <label class="toggle-label">
-                            <input type="checkbox" name="demo_mode" value="1" <?= $settings['demo_mode'] ? 'checked' : '' ?> id="demo_mode_toggle">
-                            <span>Enable Demo Mode</span>
-                        </label>
-                        <small class="text-muted" style="display:block;margin-top:.3rem">
-                            Shows demo credentials on login page. Settings auto-reset to snapshot on schedule.
-                            Demo credentials are set in <code>config/app.php</code> (<strong>demo_email</strong> / <strong>demo_password</strong>).
-                        </small>
-                    </div>
-
-                    <div id="demo-options" style="<?= $settings['demo_mode'] ? '' : 'display:none' ?>">
-
-                        <!-- Reset interval -->
-                        <div class="form-group">
-                            <label class="form-label">Auto-Reset Interval</label>
-                            <select name="demo_reset_interval" class="form-control" style="max-width:220px">
-                                <?php foreach ([5=>'5 minutes',10=>'10 minutes',15=>'15 minutes',30=>'30 minutes',60=>'1 hour',120=>'2 hours',360=>'6 hours',720=>'12 hours',1440=>'24 hours'] as $val => $label): ?>
-                                <option value="<?= $val ?>" <?= $settings['demo_reset_interval'] == $val ? 'selected' : '' ?>><?= $label ?></option>
-                                <?php endforeach; ?>
-                            </select>
-                            <small class="text-muted">How often settings reset back to the snapshot baseline.</small>
+                <div class="settings-section-body">
+                    <div class="card"><div class="card-body">
+                        <div class="toggle-row">
+                            <div class="toggle-row-text"><div class="toggle-row-title">Enable demo mode</div><div class="toggle-row-desc">Demo credentials are set in <code>config/app.php</code> (<code>demo_email</code> / <code>demo_password</code>).</div></div>
+                            <label class="toggle-label"><input type="checkbox" name="demo_mode" value="1" aria-label="Enable demo mode" <?= $v['demo_mode'] ? 'checked' : '' ?> id="demo_mode_toggle"></label>
                         </div>
 
-                        <!-- Status panel -->
-                        <div style="background:#0f172a;border:1px solid rgba(255,255,255,.08);border-radius:10px;padding:1rem 1.25rem;margin:1rem 0;display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:.75rem">
-                            <div>
-                                <div style="font-size:.7rem;color:#64748b;text-transform:uppercase;letter-spacing:.06em;margin-bottom:.2rem">Activated</div>
-                                <div style="font-size:.88rem;color:#e2e8f0;font-weight:600">
-                                    <?= $settings['demo_activated_at'] ? date('M j, Y H:i', $settings['demo_activated_at']) : '—' ?>
-                                </div>
-                            </div>
-                            <div>
-                                <div style="font-size:.7rem;color:#64748b;text-transform:uppercase;letter-spacing:.06em;margin-bottom:.2rem">Last Reset</div>
-                                <div style="font-size:.88rem;color:#e2e8f0;font-weight:600">
-                                    <?= $settings['demo_last_reset_at'] ? date('M j, Y H:i', $settings['demo_last_reset_at']) : '—' ?>
-                                </div>
-                            </div>
-                            <div>
-                                <div style="font-size:.7rem;color:#64748b;text-transform:uppercase;letter-spacing:.06em;margin-bottom:.2rem">Next Reset</div>
-                                <div style="font-size:.88rem;font-weight:600" id="demo-next-reset"
-                                     data-ts="<?= $demoNextReset ?>">
-                                    <?= $demoNextReset > time() ? date('M j, Y H:i', $demoNextReset) : ($settings['demo_mode'] ? 'Imminent' : '—') ?>
-                                </div>
-                            </div>
-                            <div>
-                                <div style="font-size:.7rem;color:#64748b;text-transform:uppercase;letter-spacing:.06em;margin-bottom:.2rem">Snapshot</div>
-                                <div style="font-size:.88rem;font-weight:600;color:<?= $settings['demo_has_snapshot'] ? '#4ade80' : '#f87171' ?>">
-                                    <?= $settings['demo_has_snapshot'] ? 'Saved' : 'None' ?>
-                                </div>
-                            </div>
-                        </div>
-
-                        <!-- Snapshot actions -->
-                        <div style="display:flex;gap:.65rem;flex-wrap:wrap;margin-bottom:1.25rem">
-                            <button type="submit" name="_action" value="take_snapshot" class="btn btn-secondary" style="font-size:.85rem">
-                                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" width="15" height="15"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 13a3 3 0 11-6 0 3 3 0 016 0z"/></svg>
-                                Take Snapshot Now
-                            </button>
-                            <?php if ($settings['demo_has_snapshot']): ?>
-                            <button type="submit" name="_action" value="reset_now"
-                                    class="btn" style="background:#dc2626;color:#fff;font-size:.85rem"
-                                    onclick="return confirm('Reset all settings to demo snapshot now?')">
-                                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" width="15" height="15"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
-                                Reset Now
-                            </button>
+                        <div id="demo-options" style="<?= $v['demo_mode'] ? '' : 'display:none' ?>">
+                            <hr class="section-divider">
+                            <?php if ($settings['demo_mode']): ?>
+                            <?= alertBox('warning', 'Settings auto-reset to the snapshot every ' . $settings['demo_reset_interval'] . ' minute' . ($settings['demo_reset_interval'] != 1 ? 's' : '') . '. Visitors can change settings freely — they are restored automatically.') ?>
                             <?php endif; ?>
-                        </div>
-
-                        <!-- Cron setup -->
-                        <div style="background:#0f172a;border:1px solid rgba(255,255,255,.08);border-radius:10px;padding:1rem 1.25rem">
-                            <div style="font-size:.85rem;font-weight:600;color:#94a3b8;margin-bottom:.75rem;display:flex;align-items:center;gap:.5rem">
-                                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" width="15" height="15"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
-                                Server Cron Setup <span style="font-weight:400;color:#475569">(optional — pseudo-cron runs on every page load)</span>
+                            <div class="form-group">
+                                <label class="form-label" for="demo_reset_interval">Auto-reset interval</label>
+                                <select name="demo_reset_interval" id="demo_reset_interval" class="form-control" style="max-width:220px">
+                                    <?php foreach ([5=>'5 minutes',10=>'10 minutes',15=>'15 minutes',30=>'30 minutes',60=>'1 hour',120=>'2 hours',360=>'6 hours',720=>'12 hours',1440=>'24 hours'] as $val => $label): ?>
+                                    <option value="<?= $val ?>"<?= selectedIf($v['demo_reset_interval'], $val) ?>><?= $label ?></option>
+                                    <?php endforeach; ?>
+                                </select>
                             </div>
 
-                            <div style="margin-bottom:.75rem">
-                                <div style="font-size:.75rem;color:#64748b;margin-bottom:.3rem">Cron URL (call this with wget/curl)</div>
-                                <div style="display:flex;gap:.5rem;align-items:center">
-                                    <code style="flex:1;background:#1e293b;border:1px solid rgba(255,255,255,.08);border-radius:6px;padding:.45rem .7rem;font-size:.78rem;color:#a5b4fc;word-break:break-all" id="cron-url"><?= e($demoCronUrl) ?></code>
-                                    <button type="button" onclick="copyToClipboard('cron-url', this)" class="btn btn-secondary" style="font-size:.78rem;white-space:nowrap;padding:.4rem .75rem">Copy</button>
+                            <div class="demo-stats">
+                                <div><div class="k">Activated</div><div class="v"><?= $settings['demo_activated_at'] ? date('M j, H:i', $settings['demo_activated_at']) : '—' ?></div></div>
+                                <div><div class="k">Last reset</div><div class="v"><?= $settings['demo_last_reset_at'] ? date('M j, H:i', $settings['demo_last_reset_at']) : '—' ?></div></div>
+                                <div><div class="k">Next reset</div><div class="v" id="demo-next-reset" data-ts="<?= $demoNextReset ?>"><?= $demoNextReset > time() ? date('M j, H:i', $demoNextReset) : ($settings['demo_mode'] ? 'Imminent' : '—') ?></div></div>
+                                <div><div class="k">Snapshot</div><div class="v" style="color:<?= $settings['demo_has_snapshot'] ? 'var(--success)' : 'var(--danger)' ?>"><?= $settings['demo_has_snapshot'] ? 'Saved' : 'None' ?></div></div>
+                            </div>
+
+                            <div style="display:flex;gap:.5rem;flex-wrap:wrap;margin-bottom:1.25rem">
+                                <button type="submit" name="_action" value="take_snapshot" class="btn btn-sm btn-outline" formnovalidate><?= icon('camera', 15) ?>Take snapshot now</button>
+                                <?php if ($settings['demo_has_snapshot']): ?>
+                                <button type="submit" name="_action" value="reset_now" class="btn btn-sm btn-danger-outline" formnovalidate
+                                        onclick="return confirm('Reset all settings to the demo snapshot now?')"><?= icon('refresh', 15) ?>Reset now</button>
+                                <?php endif; ?>
+                            </div>
+
+                            <div class="form-section-title">Server cron <span class="text-muted" style="font-weight:400">(optional — a pseudo-cron also runs on page loads)</span></div>
+                            <div class="code-label">Cron URL</div>
+                            <div class="code-row"><code id="cron-url"><?= e($demoCronUrl) ?></code><button type="button" onclick="copyToClipboard('cron-url', this)" class="btn btn-sm btn-outline">Copy</button></div>
+                            <div class="code-label">crontab — HTTP (hourly)</div>
+                            <div class="code-row"><code id="cron-cmd-http">0 * * * * wget -qO- "<?= e($demoCronUrl) ?>" > /dev/null 2>&1</code><button type="button" onclick="copyToClipboard('cron-cmd-http', this)" class="btn btn-sm btn-outline">Copy</button></div>
+                            <div class="code-label">crontab — PHP CLI (hourly)</div>
+                            <div class="code-row"><code id="cron-cmd-cli">0 * * * * php <?= e(ROOT) ?>/cron.php >> /var/log/pdfviewer-cron.log 2>&1</code><button type="button" onclick="copyToClipboard('cron-cmd-cli', this)" class="btn btn-sm btn-outline">Copy</button></div>
+                            <div style="display:flex;align-items:center;gap:.75rem;flex-wrap:wrap">
+                                <div style="flex:1;min-width:200px">
+                                    <div class="code-label">Secret token</div>
+                                    <code><?= $settings['demo_cron_token'] ? e(substr($settings['demo_cron_token'], 0, 8)) . '••••••••••••••••' : 'Not generated yet' ?></code>
                                 </div>
+                                <button type="submit" name="_action" value="regen_token" class="btn btn-sm btn-outline" formnovalidate
+                                        onclick="return confirm('Regenerate the cron token? The old URL will stop working.')"><?= icon('key', 15) ?>Regenerate</button>
                             </div>
-
-                            <div style="margin-bottom:.75rem">
-                                <div style="font-size:.75rem;color:#64748b;margin-bottom:.3rem">crontab — HTTP (every 60 min)</div>
-                                <div style="display:flex;gap:.5rem;align-items:center">
-                                    <code style="flex:1;background:#1e293b;border:1px solid rgba(255,255,255,.08);border-radius:6px;padding:.45rem .7rem;font-size:.78rem;color:#a5b4fc;word-break:break-all" id="cron-cmd-http">0 * * * * wget -qO- "<?= e($demoCronUrl) ?>" > /dev/null 2>&1</code>
-                                    <button type="button" onclick="copyToClipboard('cron-cmd-http', this)" class="btn btn-secondary" style="font-size:.78rem;white-space:nowrap;padding:.4rem .75rem">Copy</button>
-                                </div>
-                            </div>
-                            <div style="margin-bottom:.75rem">
-                                <div style="font-size:.75rem;color:#64748b;margin-bottom:.3rem">crontab — PHP CLI (every 60 min)</div>
-                                <div style="display:flex;gap:.5rem;align-items:center">
-                                    <code style="flex:1;background:#1e293b;border:1px solid rgba(255,255,255,.08);border-radius:6px;padding:.45rem .7rem;font-size:.78rem;color:#a5b4fc;word-break:break-all" id="cron-cmd-cli">0 * * * * php <?= e(ROOT) ?>/cron.php >> /var/log/pdfviewer-cron.log 2>&1</code>
-                                    <button type="button" onclick="copyToClipboard('cron-cmd-cli', this)" class="btn btn-secondary" style="font-size:.78rem;white-space:nowrap;padding:.4rem .75rem">Copy</button>
-                                </div>
-                            </div>
-
-                            <div style="display:flex;align-items:center;gap:.65rem">
-                                <div style="flex:1">
-                                    <div style="font-size:.75rem;color:#64748b;margin-bottom:.3rem">Secret Token</div>
-                                    <code style="font-size:.78rem;color:#94a3b8"><?= $settings['demo_cron_token'] ? substr($settings['demo_cron_token'], 0, 8) . '••••••••••••••••••••••••••' : 'Not generated yet' ?></code>
-                                </div>
-                                <button type="submit" name="_action" value="regen_token"
-                                        class="btn btn-secondary" style="font-size:.78rem;padding:.4rem .75rem"
-                                        onclick="return confirm('Regenerate cron token? The old URL will stop working.')">
-                                    Regenerate
-                                </button>
-                            </div>
-                        </div>
-
-                    </div><!-- /demo-options -->
+                        </div><!-- /demo-options -->
+                    </div></div>
                 </div>
-            </div>
+            </section>
 
-            <button type="submit" name="_action" value="save" class="btn btn-primary">Save Settings</button>
-        </form>
-
-        <!-- Send Test Email — separate form so it doesn't submit the whole settings page -->
-        <form method="POST" style="max-width:700px" data-ajax>
-            <?= csrfField() ?>
-            <input type="hidden" name="_action" value="send_test_email">
-            <div class="card" style="margin-bottom:1.5rem">
-                <div class="card-header"><h3 class="card-title">Test Email Delivery</h3></div>
-                <div class="card-body">
-                    <p class="text-muted" style="margin-bottom:.75rem;font-size:.85rem">Save your email settings above first, then send a test message to confirm delivery works.</p>
-                    <div style="display:flex;gap:.75rem;align-items:flex-end;flex-wrap:wrap">
-                        <div class="form-group" style="flex:1;min-width:220px;margin-bottom:0">
-                            <label class="form-label">Send test email to</label>
-                            <input type="email" name="test_email_to" class="form-control" placeholder="<?= e($user['email']) ?>">
-                        </div>
-                        <button type="submit" class="btn btn-outline">Send Test Email</button>
-                    </div>
-                </div>
+            <div class="form-savebar">
+                <span class="savebar-status"><span class="when-clean">All changes saved</span><span class="when-dirty">You have unsaved changes</span></span>
+                <button type="button" class="btn btn-ghost" onclick="if (confirm('Discard your unsaved changes?')) { this.form.classList.remove('is-dirty'); location.reload(); }">Discard</button>
+                <button type="submit" name="_action" value="save" class="btn btn-primary"><?= icon('check', 16) ?>Save settings</button>
             </div>
         </form>
+        </div>
+        </div><!-- /settings-layout -->
     </div>
 </div>
 
 <script>
+// Section nav: highlight the section in view
+(function () {
+    var links = Array.prototype.slice.call(document.querySelectorAll('.section-nav a'));
+    if (!links.length || !('IntersectionObserver' in window)) return;
+    var map = {};
+    links.forEach(function (a) { map[a.getAttribute('href').slice(1)] = a; });
+    var io = new IntersectionObserver(function (entries) {
+        entries.forEach(function (en) {
+            if (!en.isIntersecting) return;
+            links.forEach(function (a) { a.classList.remove('active'); a.removeAttribute('aria-current'); });
+            var a = map[en.target.id]; if (a) { a.classList.add('active'); a.setAttribute('aria-current', 'true'); }
+        });
+    }, { rootMargin: '-30% 0px -60% 0px' });
+    document.querySelectorAll('.settings-section[id]').forEach(function (sec) { io.observe(sec); });
+})();
+
 // Toggle demo options visibility
 document.getElementById('demo_mode_toggle').addEventListener('change', function() {
     document.getElementById('demo-options').style.display = this.checked ? '' : 'none';
@@ -540,7 +612,7 @@ document.getElementById('demo_mode_toggle').addEventListener('change', function(
         var remaining = ts - Math.floor(Date.now() / 1000);
         if (remaining <= 0) {
             el.textContent = 'Imminent';
-            el.style.color = '#f87171';
+            el.style.color = 'var(--danger)';
             return;
         }
         var h = Math.floor(remaining / 3600);
@@ -551,21 +623,25 @@ document.getElementById('demo_mode_toggle').addEventListener('change', function(
         if (m || h) parts.push(m + 'm');
         parts.push(s + 's');
         el.textContent = parts.join(' ');
-        el.style.color = remaining < 60 ? '#f87171' : remaining < 300 ? '#f59e0b' : '#4ade80';
+        el.style.color = remaining < 60 ? 'var(--danger)' : remaining < 300 ? 'var(--warning)' : 'var(--text)';
     }
     update();
     setInterval(update, 1000);
 })();
 
 // Copy to clipboard
+// (navigator.clipboard is undefined on plain-HTTP installs; window.copyText
+// from admin-ajax.js falls back to execCommand('copy').)
 function copyToClipboard(id, btn) {
-    var text = document.getElementById(id).textContent;
-    navigator.clipboard.writeText(text).then(function() {
-        var orig = btn.textContent;
-        btn.textContent = 'Copied!';
-        btn.style.color = '#4ade80';
-        setTimeout(function() { btn.textContent = orig; btn.style.color = ''; }, 2000);
-    });
+    var node = document.getElementById(id);
+    var text = node.textContent;
+    if (window.copyText) { window.copyText(text, btn); return; }
+    // admin-ajax.js not loaded: select the text so the user can press Ctrl+C
+    var range = document.createRange();
+    range.selectNodeContents(node);
+    var sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
 }
 </script>
 </body>

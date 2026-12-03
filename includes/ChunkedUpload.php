@@ -134,7 +134,12 @@ class ChunkedUpload
         if ($size !== (int)$meta['size']) {
             return ['success' => false, 'error' => 'The file upload is incomplete. Please upload it again.'];
         }
-        @unlink($this->metaPath($id)); // one-shot: can't be finalised twice
+        // One-shot: unlink() is atomic, so of two concurrent finalize calls
+        // (double submit) only one wins; the loser used to get the same path,
+        // whose file the winner had already moved away.
+        if (!@unlink($this->metaPath($id))) {
+            return ['success' => false, 'error' => 'This upload was already submitted. Please refresh the page.'];
+        }
         return ['success' => true, 'path' => $this->partPath($id), 'size' => $size, 'name' => $meta['name']];
     }
 

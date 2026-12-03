@@ -1,22 +1,27 @@
 <?php
 /**
  * Custom 403 — Access Forbidden
+ *
+ * Used as the Apache ErrorDocument and included by Auth::requireRole()
+ * (inside a method — hence `global $config`), which may set $errorMessage.
+ * Must render even when the app is not installed / the DB is down.
  */
 http_response_code(403);
 
 $siteName   = 'PDF Viewer';
 $faviconUrl = '';
 $logoUrl    = '';
-$homeUrl    = '/';
-$loginUrl   = '/admin/login.php';
 $brandColor = '#4f46e5';
+$baseUrl    = '';
+$_loggedIn  = false;
 try {
     if (!defined('ROOT')) define('ROOT', dirname(__DIR__));
     // Only bootstrap if helpers not already loaded (avoids double-bootstrap when
     // this file is included from Auth::requireRole mid-request)
     if (!function_exists('getSetting') &&
         file_exists(ROOT . '/includes/helpers.php') &&
-        file_exists(ROOT . '/config/app.php')) {
+        file_exists(ROOT . '/config/app.php') &&
+        file_exists(ROOT . '/config/database.php')) {
         require_once ROOT . '/includes/Database.php';
         require_once ROOT . '/includes/Auth.php';
         require_once ROOT . '/includes/helpers.php';
@@ -24,219 +29,95 @@ try {
     }
     if (function_exists('getSetting')) {
         global $config;
-        $_c         = $config ?? [];
-        $siteName   = getSetting('site_name',   $_c['site_name']  ?? 'PDF Viewer');
-        $faviconUrl = getSetting('favicon_url', ($_c['base_url'] ?? '') . '/assets/images/favicon.svg');
-        $logoUrl    = getSetting('header_logo', '');
-        $homeUrl    = ($_c['base_url'] ?? '') . '/';
-        $loginUrl   = ($_c['base_url'] ?? '') . '/admin/login.php';
-        $brandColor = getSetting('theme_color', '#4f46e5');
+        $_c         = is_array($config ?? null) ? $config : [];
+        $baseUrl    = rtrim((string)($_c['base_url'] ?? ''), '/');
+        $siteName   = (string)getSetting('site_name', $_c['site_name'] ?? 'PDF Viewer');
+        $faviconUrl = (string)getSetting('favicon_url', '');
+        $brandColor = (string)getSetting('theme_color', '#4f46e5');
+        $_prefs     = getSetting('viewer_global_prefs', []);
+        $logoUrl    = is_array($_prefs) ? trim((string)($_prefs['header_logo'] ?? '')) : '';
+        $_auth      = $GLOBALS['auth'] ?? null;
+        $_loggedIn  = is_object($_auth) && method_exists($_auth, 'isLoggedIn') && $_auth->isLoggedIn();
     }
 } catch (Throwable $_) {}
+
+if ($baseUrl === '') {
+    // Not configured: derive the install path from this request (…/errors/403.php or …/admin/x.php)
+    $baseUrl = rtrim(str_replace('\\', '/', dirname(dirname($_SERVER['SCRIPT_NAME'] ?? '/x/y'))), '/');
+}
+if (!preg_match('/^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i', $brandColor)) $brandColor = '#4f46e5';
+if ($logoUrl !== '' && !preg_match('#^(https?://|/)#i', $logoUrl)) $logoUrl = '';
+if ($faviconUrl === '') $faviconUrl = $baseUrl . '/assets/images/favicon.svg';
+$_cssVer  = @filemtime(dirname(__DIR__) . '/assets/css/public.css') ?: '';
+$_h       = static fn($v) => htmlspecialchars((string)$v, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+$homeUrl  = $baseUrl . '/';
+$loginUrl = $baseUrl . '/admin/login.php';
 ?>
 <!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>403 — Access Forbidden | <?= htmlspecialchars($siteName) ?></title>
-    <?php if ($faviconUrl): ?>
-    <link rel="icon" type="image/svg+xml" href="<?= htmlspecialchars($faviconUrl) ?>">
-    <?php else: ?>
-    <link rel="icon" type="image/svg+xml" href="/assets/images/favicon.svg">
-    <?php endif; ?>
-    <style>
-        *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
-        body {
-            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-            background: #0f172a;
-            color: #e2e8f0;
-            min-height: 100vh;
-            display: flex;
-            flex-direction: column;
-        }
-
-        /* ── Site Header ── */
-        .site-header {
-            background: #1e293b;
-            border-bottom: 1px solid rgba(255,255,255,.07);
-            padding: 0 2rem;
-            height: 56px;
-            display: flex;
-            align-items: center;
-            gap: .75rem;
-            flex-shrink: 0;
-        }
-        .site-header a {
-            display: flex;
-            align-items: center;
-            gap: .6rem;
-            text-decoration: none;
-            color: #f1f5f9;
-            font-size: 1rem;
-            font-weight: 700;
-        }
-        .site-header img { height: 28px; width: auto; border-radius: 4px; }
-        .site-header .logo-fallback {
-            width: 28px; height: 28px;
-            background: <?= htmlspecialchars($brandColor) ?>;
-            border-radius: 6px;
-            display: flex; align-items: center; justify-content: center;
-        }
-
-        /* ── Main Content ── */
-        .main {
-            flex: 1;
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-            justify-content: center;
-            padding: 3rem 2rem;
-        }
-        .error-card { text-align: center; max-width: 480px; width: 100%; }
-
-        .error-code {
-            font-size: clamp(6rem, 20vw, 9rem);
-            font-weight: 900;
-            line-height: 1;
-            background: linear-gradient(135deg, #dc2626 0%, #b91c1c 50%, #ef4444 100%);
-            -webkit-background-clip: text;
-            -webkit-text-fill-color: transparent;
-            background-clip: text;
-            letter-spacing: -.04em;
-            margin-bottom: .5rem;
-            animation: float 3s ease-in-out infinite;
-        }
-        @keyframes float {
-            0%, 100% { transform: translateY(0); }
-            50%       { transform: translateY(-10px); }
-        }
-        .error-graphic {
-            position: relative;
-            display: inline-block;
-            margin-bottom: 1.5rem;
-        }
-        .error-graphic::before, .error-graphic::after {
-            content: ''; position: absolute; border-radius: 50%;
-            opacity: .1; pointer-events: none;
-        }
-        .error-graphic::before {
-            width: 260px; height: 260px; background: #dc2626;
-            top: 50%; left: 50%; transform: translate(-50%, -50%);
-        }
-        .error-graphic::after {
-            width: 340px; height: 340px; background: #ef4444;
-            top: 50%; left: 50%; transform: translate(-50%, -50%);
-        }
-        .error-icon { margin-bottom: .75rem; opacity: .5; }
-        .error-title { font-size: 1.5rem; font-weight: 700; color: #f1f5f9; margin-bottom: .6rem; }
-        .error-message { font-size: .95rem; color: #94a3b8; line-height: 1.6; margin-bottom: 2rem; }
-        .error-actions { display: flex; gap: .75rem; justify-content: center; flex-wrap: wrap; }
-        .btn {
-            display: inline-flex; align-items: center; gap: .45rem;
-            padding: .65rem 1.4rem; border-radius: 8px; font-size: .9rem;
-            font-weight: 600; text-decoration: none; border: none; cursor: pointer; transition: all .18s;
-        }
-        .btn-primary { background: #4f46e5; color: #fff; }
-        .btn-primary:hover { background: #4338ca; transform: translateY(-1px); }
-        .btn-danger { background: #dc2626; color: #fff; }
-        .btn-danger:hover { background: #b91c1c; transform: translateY(-1px); }
-        .btn-outline { background: transparent; color: #94a3b8; border: 1.5px solid rgba(255,255,255,.12); }
-        .btn-outline:hover { border-color: rgba(255,255,255,.3); color: #e2e8f0; transform: translateY(-1px); }
-
-        /* ── Site Footer ── */
-        .site-footer {
-            background: #1e293b;
-            border-top: 1px solid rgba(255,255,255,.07);
-            padding: 1rem 2rem;
-            text-align: center;
-            font-size: .8rem;
-            color: #475569;
-            flex-shrink: 0;
-        }
-        .site-footer a { color: #4f46e5; text-decoration: none; }
-        .site-footer a:hover { text-decoration: underline; }
-    </style>
+    <meta name="robots" content="noindex">
+    <title>Access denied — <?= $_h($siteName) ?></title>
+    <link rel="icon" href="<?= $_h($faviconUrl) ?>">
+    <link rel="stylesheet" href="<?= $_h($baseUrl . '/assets/css/public.css' . ($_cssVer ? '?v=' . $_cssVer : '')) ?>">
+    <style>:root{--brand:<?= $_h($brandColor) ?>}</style>
 </head>
-<body>
+<body class="status-page is-danger">
 
-    <!-- Header -->
-    <header class="site-header">
-        <a href="<?= htmlspecialchars($homeUrl) ?>">
+<header class="site-header">
+    <div class="container header-inner">
+        <a href="<?= $_h($homeUrl) ?>" class="brand">
             <?php if ($logoUrl): ?>
-                <img src="<?= htmlspecialchars($logoUrl) ?>" alt="<?= htmlspecialchars($siteName) ?>">
+                <img src="<?= $_h($logoUrl) ?>" alt="" class="brand-logo">
             <?php else: ?>
-                <div class="logo-fallback">
-                    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"
-                         stroke="#fff" width="16" height="16">
-                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
-                              d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/>
-                    </svg>
-                </div>
+                <span class="brand-mark"><svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg></span>
             <?php endif; ?>
-            <?= htmlspecialchars($siteName) ?>
+            <span class="brand-name"><?= $_h($siteName) ?></span>
         </a>
-    </header>
+    </div>
+</header>
 
-    <!-- Main -->
-    <main class="main">
-        <div class="error-card">
-            <div class="error-graphic">
-                <div class="error-code">403</div>
-            </div>
-
-            <div class="error-icon">
-                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"
-                     stroke="#94a3b8" width="40" height="40">
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"
-                          d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/>
-                </svg>
-            </div>
-
-            <h1 class="error-title">Access Forbidden</h1>
-            <p class="error-message">
-                <?php if (!empty($errorMessage)): ?>
-                    <?= htmlspecialchars($errorMessage) ?>
-                <?php else: ?>
-                    You don't have permission to access this resource.
-                    If you believe this is a mistake, please sign in or contact the administrator.
-                <?php endif; ?>
-            </p>
-
-            <div class="error-actions">
-                <a href="<?= htmlspecialchars($loginUrl) ?>" class="btn btn-danger">
-                    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"
-                         stroke="currentColor" width="16" height="16">
-                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
-                              d="M11 16l-4-4m0 0l4-4m-4 4h14m-5 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h7a3 3 0 013 3v1"/>
-                    </svg>
-                    Sign In
-                </a>
-                <a href="<?= htmlspecialchars($homeUrl) ?>" class="btn btn-primary">
-                    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"
-                         stroke="currentColor" width="16" height="16">
-                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
-                              d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6"/>
-                    </svg>
-                    Go Home
-                </a>
-                <button onclick="history.back()" class="btn btn-outline">
-                    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"
-                         stroke="currentColor" width="16" height="16">
-                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
-                              d="M10 19l-7-7m0 0l7-7m-7 7h18"/>
-                    </svg>
-                    Go Back
-                </button>
-            </div>
+<main class="status-main">
+    <div class="status-card">
+        <div class="status-icon">
+            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/></svg>
         </div>
-    </main>
+        <h1 class="status-title">Access denied</h1>
+        <p class="status-text">
+            <?php if (!empty($errorMessage)): ?>
+                <?= $_h($errorMessage) ?>
+            <?php else: ?>
+                You don’t have permission to view this page. If you think this is a mistake, sign in with another account or contact the administrator.
+            <?php endif; ?>
+        </p>
+        <div class="status-actions">
+            <?php if ($_loggedIn): ?>
+            <a href="<?= $_h($baseUrl . '/admin/') ?>" class="btn btn-primary">
+                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 5a1 1 0 011-1h4a1 1 0 011 1v5a1 1 0 01-1 1H5a1 1 0 01-1-1V5zm10 0a1 1 0 011-1h4a1 1 0 011 1v2a1 1 0 01-1 1h-4a1 1 0 01-1-1V5zM4 15a1 1 0 011-1h4a1 1 0 011 1v4a1 1 0 01-1 1H5a1 1 0 01-1-1v-4zm10-3a1 1 0 011-1h4a1 1 0 011 1v7a1 1 0 01-1 1h-4a1 1 0 01-1-1v-7z"/></svg>
+                Back to dashboard
+            </a>
+            <?php else: ?>
+            <a href="<?= $_h($loginUrl) ?>" class="btn btn-primary">
+                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 16l-4-4m0 0l4-4m-4 4h14m-5 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h7a3 3 0 013 3v1"/></svg>
+                Sign in
+            </a>
+            <?php endif; ?>
+            <a href="<?= $_h($homeUrl) ?>" class="btn btn-ghost">
+                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10"/></svg>
+                Browse documents
+            </a>
+        </div>
+    </div>
+</main>
 
-    <!-- Footer -->
-    <footer class="site-footer">
-        &copy; <?= date('Y') ?> <a href="<?= htmlspecialchars($homeUrl) ?>"><?= htmlspecialchars($siteName) ?></a>
-        &nbsp;&mdash;&nbsp; Error 403 &middot; Access Forbidden
-    </footer>
+<footer class="site-footer">
+    <div class="container footer-inner">
+        <span>&copy; <?= date('Y') ?> <a href="<?= $_h($homeUrl) ?>"><?= $_h($siteName) ?></a></span>
+        <span>Error 403</span>
+    </div>
+</footer>
 
 </body>
 </html>

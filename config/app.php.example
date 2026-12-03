@@ -25,7 +25,7 @@ return [
     // Viewer
     'enable_public_viewing'     => true,
     'enable_download'           => true,
-    'enable_flipbook'           => false,
+    'enable_flipbook'           => true,
 
     // Email / SMTP Configuration
     'email_provider'            => 'smtp', // 'smtp' or 'null' for demo/testing

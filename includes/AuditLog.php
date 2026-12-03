@@ -64,6 +64,11 @@ class AuditLog
         } catch (Throwable $e) {
             error_log("AuditLog::log failed: " . $e->getMessage());
         }
+
+        // In-app notifications for the events that warrant one (never throws)
+        if (class_exists('Notification')) {
+            Notification::fromAuditEvent($action, $userId, $resourceType, $resourceId, $metadata);
+        }
     }
 
     public static function getForUser(int $userId, int $limit = 100, int $offset = 0): array

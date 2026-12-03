@@ -26,6 +26,20 @@ if (preg_match('#^/(config|includes|docker)/#', $uri)
     return true;
 }
 
+// Canonical URLs (301), same as .htaccess, so relative links resolve:
+//   /pdf/{slug}/ -> /pdf/{slug}     /admin -> /admin/
+$canonical = null;
+if (preg_match('#^/pdf/[A-Za-z0-9_-]+/$#', $uri)) {
+    $canonical = rtrim($uri, '/');
+} elseif ($uri === '/admin') {
+    $canonical = '/admin/';
+}
+if ($canonical !== null) {
+    $qs = parse_url($_SERVER['REQUEST_URI'], PHP_URL_QUERY);
+    header('Location: ' . $canonical . ($qs !== null && $qs !== '' ? '?' . $qs : ''), true, 301);
+    return true;
+}
+
 // Serve existing real files (assets, uploaded PDFs, etc.) as-is.
 $file = __DIR__ . $uri;
 if ($uri !== '/' && file_exists($file) && !is_dir($file)) {
@@ -33,7 +47,7 @@ if ($uri !== '/' && file_exists($file) && !is_dir($file)) {
 }
 
 // /pdf/{slug} -> viewer/index.php?slug={slug}
-if (preg_match('#^/pdf/([a-z0-9_-]+)/?$#i', $uri, $m)) {
+if (preg_match('#^/pdf/([a-z0-9_-]+)$#i', $uri, $m)) {
     $_GET['slug'] = $m[1];
     require __DIR__ . '/viewer/index.php';
     return true;
@@ -46,8 +60,8 @@ if ($uri === '/sitemap.xml') {
     return true;
 }
 
-// /admin or /admin/ -> admin/index.php
-if (preg_match('#^/admin/?$#', $uri)) {
+// /admin/ -> admin/index.php
+if ($uri === '/admin/') {
     require __DIR__ . '/admin/index.php';
     return true;
 }

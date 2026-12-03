@@ -9,6 +9,7 @@ require ROOT . '/includes/EmailTemplate.php';
 require ROOT . '/includes/AuditLog.php';
 require ROOT . '/includes/Notification.php';
 require ROOT . '/includes/helpers.php';
+require_once ROOT . '/admin/partials/ui.php';
 
 $config = bootstrap();
 $auth->requireLogin();
@@ -61,91 +62,85 @@ $unreadCount = Notification::getUnreadCount($user['id']);
     <?php require ROOT . '/admin/partials/topbar.php'; ?>
 
     <div class="admin-content">
-        <div class="page-header">
-            <div>
-                <h1>Notifications</h1>
-                <p class="text-muted"><?= $unreadCount ?> unread</p>
-            </div>
-            <?php if ($unreadCount > 0): ?>
-            <button class="btn btn-outline" onclick="markAllRead()">Mark All as Read</button>
-            <?php endif; ?>
-        </div>
+        <?= pageHeader(
+            'Notifications',
+            $unreadCount ? $unreadCount . ' unread of ' . count($notifications) : (count($notifications) ? 'All caught up' : ''),
+            $unreadCount > 0 ? '<button type="button" class="btn btn-outline" onclick="markAllRead()">' . icon('check', 16) . 'Mark all as read</button>' : ''
+        ) ?>
 
         <div class="card">
-            <div class="card-body" style="padding: 0;">
-                <?php if (empty($notifications)): ?>
-                <div style="padding: 40px; text-align: center; color: var(--text-muted);">
-                    <p>No notifications yet.</p>
-                </div>
-                <?php else: ?>
-                <div style="max-height: 600px; overflow-y: auto;">
-                    <?php foreach ($notifications as $notif): ?>
-                    <div class="notification-item" data-id="<?= $notif['id'] ?>" style="padding: 16px; border-bottom: 1px solid var(--border-color); display: flex; justify-content: space-between; align-items: flex-start; <?= $notif['read_at'] ? '' : 'background: var(--bg-secondary);' ?>">
-                        <div style="flex: 1;">
-                            <div style="display: flex; align-items: center; gap: 8px;">
-                                <span class="badge" style="background: var(--primary-light); color: var(--primary); font-size: 11px; text-transform: uppercase;"><?= e($notif['type']) ?></span>
-                                <strong><?= e($notif['title']) ?></strong>
-                            </div>
-                            <p style="margin: 8px 0; color: var(--text-muted); font-size: 14px;"><?= e($notif['message']) ?></p>
-                            <small style="color: #999;"><?= timeAgo($notif['created_at']) ?></small>
-                            <?php if ($notif['action_url']): ?>
-                            <div style="margin-top: 8px;">
-                                <a href="<?= e($notif['action_url']) ?>" class="btn btn-sm btn-outline">View</a>
-                            </div>
-                            <?php endif; ?>
-                        </div>
-                        <div style="display: flex; gap: 8px;">
-                            <?php if (!$notif['read_at']): ?>
-                            <button class="btn btn-sm btn-ghost" onclick="markRead(<?= $notif['id'] ?>)" title="Mark as read">
-                                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" width="16" height="16">
-                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/>
-                                </svg>
-                            </button>
-                            <?php endif; ?>
-                            <button class="btn btn-sm btn-ghost" onclick="deleteNotif(<?= $notif['id'] ?>)" title="Delete">
-                                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" width="16" height="16">
-                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
-                                </svg>
-                            </button>
+            <?php if (empty($notifications)): ?>
+            <div class="empty-state">
+                <span class="empty-icon"><?= icon('bell', 22) ?></span>
+                <h3>You&rsquo;re all caught up</h3>
+                <p>Notifications about uploads, invitations and security events appear here.</p>
+            </div>
+            <?php else: ?>
+            <div>
+                <?php foreach ($notifications as $notif): ?>
+                <div class="notification-item <?= $notif['read_at'] ? '' : 'unread' ?>" data-id="<?= (int)$notif['id'] ?>">
+                    <span class="notif-dot" aria-hidden="true"></span>
+                    <div class="notif-body">
+                        <div class="notif-title"><?= e($notif['title']) ?></div>
+                        <p class="notif-msg"><?= e($notif['message']) ?></p>
+                        <div class="notif-meta">
+                            <span class="badge badge-secondary"><?= e(str_replace('_', ' ', $notif['type'])) ?></span>
+                            <span title="<?= e($notif['created_at']) ?>"><?= timeAgo($notif['created_at']) ?></span>
+                            <?php if ($notif['action_url']): ?><a href="<?= e($notif['action_url']) ?>" class="btn btn-xs btn-outline">Open<?= icon('chevron-right', 12) ?></a><?php endif; ?>
                         </div>
                     </div>
-                    <?php endforeach; ?>
+                    <div class="notif-actions">
+                        <?php if (!$notif['read_at']): ?>
+                        <button type="button" class="btn btn-icon" onclick="markRead(<?= (int)$notif['id'] ?>)" title="Mark as read" aria-label="Mark as read"><?= icon('check', 16) ?></button>
+                        <?php endif; ?>
+                        <button type="button" class="btn btn-icon danger" onclick="deleteNotif(<?= (int)$notif['id'] ?>)" title="Delete" aria-label="Delete notification"><?= icon('trash', 16) ?></button>
+                    </div>
                 </div>
-                <?php endif; ?>
+                <?php endforeach; ?>
             </div>
+            <?php endif; ?>
         </div>
     </div>
 </div>
 
 <script>
-function markRead(id) {
-    fetch(document.location.href, {
+var NOTIF_CSRF = <?= json_encode($auth->generateCsrfToken()) ?>;
+function notifPost(fields) {
+    var body = new URLSearchParams(fields);
+    body.set('csrf_token', NOTIF_CSRF);
+    return fetch(document.location.href, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: `_action=mark_read&notification_id=${id}&csrf_token=<?= $auth->generateCsrfToken() ?>`
-    }).then(() => {
-        document.querySelector(`[data-id="${id}"]`).style.background = '';
+        headers: { 'X-Requested-With': 'XMLHttpRequest' },
+        body: body
+    }).then(function (r) {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r;
+    }).catch(function (err) {
+        if (window.showToast) showToast('Request failed. Please reload the page and try again.', 'error');
+        throw err;
+    });
+}
+
+function markRead(id) {
+    notifPost({ _action: 'mark_read', notification_id: id }).then(function () {
+        var row = document.querySelector('[data-id="' + id + '"]');
+        if (!row) return;
+        row.classList.remove('unread');
+        var btn = row.querySelector('button[title="Mark as read"]');
+        if (btn) btn.remove();
     });
 }
 
 function markAllRead() {
-    fetch(document.location.href, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: `_action=mark_all_read&csrf_token=<?= $auth->generateCsrfToken() ?>`
-    }).then(() => location.reload());
+    notifPost({ _action: 'mark_all_read' }).then(function () { location.reload(); });
 }
 
 function deleteNotif(id) {
-    if (confirm('Delete this notification?')) {
-        fetch(document.location.href, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-            body: `_action=delete&notification_id=${id}&csrf_token=<?= $auth->generateCsrfToken() ?>`
-        }).then(() => {
-            document.querySelector(`[data-id="${id}"]`).remove();
-        });
-    }
+    if (!confirm('Delete this notification?')) return;
+    notifPost({ _action: 'delete', notification_id: id }).then(function () {
+        var row = document.querySelector('[data-id="' + id + '"]');
+        if (row) row.remove();
+    });
 }
 </script>
 

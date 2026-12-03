@@ -301,6 +301,11 @@ class Auth
             'UPDATE users SET password = ?, reset_token = NULL, reset_expires = NULL WHERE id = ?',
             [$hash, $userId]
         );
+        if (class_exists('Notification')) {
+            Notification::notify($userId, Notification::TYPE_SECURITY, 'Password reset',
+                'Your password was reset using a "forgot password" link. If this wasn\'t you, contact an administrator immediately.',
+                '../admin/profile.php');
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -327,6 +332,26 @@ class Auth
     private function recordFailedAttempt(string $ip, string $email): void
     {
         Database::query('INSERT INTO login_attempts (ip_address, email) VALUES (?, ?)', [$ip, $email]);
+
+        // Tell the account owner when the per-account limit blocks sign-in
+        // (only the attempt that reaches the threshold matches → once per window).
+        try {
+            $window = (int)($this->config['login_rate_window'] ?? 900);
+            $limit  = (int)($this->config['login_rate_limit'] ?? 5) * 3;
+            $count  = (int)Database::fetchScalar(
+                'SELECT COUNT(*) FROM login_attempts WHERE email = ? AND attempted_at > DATE_SUB(NOW(), INTERVAL ? SECOND)',
+                [$email, $window]
+            );
+            if ($count === $limit && class_exists('Notification')) {
+                $userId = (int)Database::fetchScalar("SELECT id FROM users WHERE email = ? AND status = 'active'", [$email]);
+                Notification::notify($userId, Notification::TYPE_SECURITY, 'Sign-in temporarily blocked',
+                    "There were {$count} failed sign-in attempts on your account, so sign-in is blocked for "
+                    . max(1, intdiv($window, 60)) . ' minutes. If this wasn\'t you, consider changing your password.',
+                    '../admin/profile.php');
+            }
+        } catch (Throwable $e) {
+            error_log('Lockout notification failed: ' . $e->getMessage());
+        }
     }
 
     private function clearFailedAttempts(string $ip, string $email): void

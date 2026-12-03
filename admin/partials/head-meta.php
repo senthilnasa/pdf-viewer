@@ -15,3 +15,16 @@ $_themeColor  = getSetting('theme_color', '#4f46e5');
 <meta name="theme-color" content="<?= e($_themeColor) ?>">
 <meta name="apple-mobile-web-app-title" content="<?= e($_appName) ?>">
 <meta name="apple-mobile-web-app-capable" content="yes">
+<?php if (str_contains((string)($_SERVER['PHP_SELF'] ?? ''), '/admin/')): /* admin pages only — public pages include this partial too */ ?>
+<script>
+/* Admin theme + sidebar state, applied before first paint (no flash).
+   Theme: saved choice ("light"/"dark") or the OS preference. */
+(function () {
+    var d = document.documentElement, t = null, c = null;
+    try { t = localStorage.getItem('admin-theme'); c = localStorage.getItem('admin-sidebar'); } catch (e) {}
+    if (t !== 'light' && t !== 'dark') t = (window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
+    d.setAttribute('data-theme', t);
+    if (c === 'collapsed') d.classList.add('sb-collapsed');
+})();
+</script>
+<?php endif; ?>

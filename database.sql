@@ -312,7 +312,7 @@ INSERT INTO `settings` (`key`, `value`, `type`) VALUES
 ('enable_public_view',  '1',            'boolean'),
 ('analytics_enabled',   '1',            'boolean'),
 ('enable_download',     '1',            'boolean'),
-('enable_flipbook',     '0',            'boolean'),
+('enable_flipbook',     '1',            'boolean'),
 ('ga_measurement_id',   '',             'string'),
 ('google_oauth_enabled','0',            'boolean'),
 ('google_client_id',    '',             'string'),

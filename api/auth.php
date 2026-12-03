@@ -48,6 +48,9 @@ switch ($action) {
         }
         $code  = get('code', '');
         $state = get('state', '');
+        // ?code[]=x used to throw a TypeError (500) in handleGoogleCallback()
+        $code  = is_string($code) ? $code : '';
+        $state = is_string($state) ? $state : '';
         $result = $auth->handleGoogleCallback($code, $state);
         if ($result['success']) {
             redirect($config['base_url'] . '/admin/');
